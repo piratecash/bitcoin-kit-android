@@ -5,6 +5,7 @@ on:
     paths:
       - 'sqlcipher-driver/**'
       - 'gradle/natives.gradle'
+      - 'gradle/libs.versions.toml'
       - '.github/workflows/sqlcipher-natives.yml'
   push:
     branches:
@@ -12,6 +13,7 @@ on:
     paths:
       - 'sqlcipher-driver/**'
       - 'gradle/natives.gradle'
+      - 'gradle/libs.versions.toml'
       - '.github/workflows/sqlcipher-natives.yml'
   workflow_call:
     inputs:
@@ -22,7 +24,7 @@ on:
   workflow_dispatch:
 
 env:
-  SQLCIPHER_COMMIT: 810db22f575ee7cf94ea96a3e91622b5fcece3dc
+  SQLCIPHER_COMMIT: 367f8d64f4252a7c1dd478a56ebe4b31c66b1867
   LIBTOMCRYPT_COMMIT: 7e7eb695d581782f04b24dc444cbfde86af59853
 
 # Every Gradle call below uses --configure-on-demand: the driver is a plain JVM module with

@@ -27,8 +27,8 @@ publishing {
 }
 
 dependencies {
-    api 'androidx.sqlite:sqlite:2.6.2'
-    testImplementation 'androidx.sqlite:sqlite-bundled:2.6.2'
+    api libs.androidx.sqlite
+    testImplementation libs.sqlite.bundled
     testImplementation 'junit:junit:4.13.2'
 }
 

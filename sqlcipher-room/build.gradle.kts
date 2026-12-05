@@ -59,7 +59,7 @@ kotlin {
 
 android {
     namespace = "io.horizontalsystems.sqlcipher.room"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24

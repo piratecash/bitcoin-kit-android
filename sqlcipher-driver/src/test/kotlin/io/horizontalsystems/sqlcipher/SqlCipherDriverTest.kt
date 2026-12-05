@@ -1,5 +1,6 @@
 package io.horizontalsystems.sqlcipher
 
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import org.junit.Assert.assertArrayEquals
@@ -52,6 +53,32 @@ class SqlCipherDriverTest {
             assertThrows(RuntimeException::class.java) { driver.open(path.toString()) }
         }
     }
+
+    /** Fixture: created with this [key] by the 4.17.0 natives, table `sample` holding rows 1..3. */
+    @Test
+    fun open_fixtureWrittenBySqlcipher4_17_readsRowsAndWrites() {
+        val path = Files.createTempDirectory("sqlcipher-fixture").resolve("wallet.db")
+        requireNotNull(javaClass.getResourceAsStream("/sqlcipher_4_17_0.db")).use { Files.copy(it, path) }
+
+        SqlCipherDriver(key).use { driver ->
+            driver.open(path.toString()).use { connection ->
+                assertEquals(listOf("alpha", "кошелёк", "gamma"), connection.labels())
+                connection.execSQL("INSERT INTO sample VALUES(4, 'delta')")
+            }
+            driver.open(path.toString()).use { connection ->
+                assertEquals(listOf("alpha", "кошелёк", "gamma", "delta"), connection.labels())
+                connection.prepare("PRAGMA cipher_version").use { statement ->
+                    assertTrue(statement.step())
+                    assertTrue(statement.getText(0), statement.getText(0).startsWith("4.21"))
+                }
+            }
+        }
+    }
+
+    private fun SQLiteConnection.labels(): List<String> =
+        prepare("SELECT label FROM sample ORDER BY id").use { statement ->
+            buildList { while (statement.step()) add(statement.getText(0)) }
+        }
 
     @Test
     fun constructor_non32ByteKey_rejectsKey() {

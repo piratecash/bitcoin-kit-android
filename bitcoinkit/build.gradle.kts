@@ -46,7 +46,7 @@ kotlin {
 
 android {
     namespace = "io.horizontalsystems.bitcoinkit"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24

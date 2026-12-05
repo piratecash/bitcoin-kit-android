@@ -45,7 +45,7 @@ kotlin {
 
 android {
     namespace = "io.horizontalsystems.tools"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24

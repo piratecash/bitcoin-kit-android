@@ -20,10 +20,24 @@ file(GLOB_RECURSE LIBTOMCRYPT_SOURCES CONFIGURE_DEPENDS
         "${LIBTOMCRYPT_SOURCE_DIR}/src/*.c")
 list(FILTER LIBTOMCRYPT_SOURCES EXCLUDE REGEX "/(demos|notes|tests)/")
 
-add_library(sqlcipher_libtomcrypt STATIC ${LIBTOMCRYPT_SOURCES})
+# Without ANSI_RNG a failed OS RNG makes the open fail instead of seeding from clock() jitter.
+set(RNG_SOURCE ${LIBTOMCRYPT_SOURCES})
+list(FILTER RNG_SOURCE INCLUDE REGEX "/prngs/rng_get_bytes\\.c$")
+file(READ "${RNG_SOURCE}" RNG_TEXT)
+string(REGEX MATCHALL "\n#define ANSI_RNG\r?\n" RNG_FALLBACK "${RNG_TEXT}")
+list(LENGTH RNG_FALLBACK RNG_FALLBACK_COUNT)
+if(NOT RNG_FALLBACK_COUNT EQUAL 1)
+    message(FATAL_ERROR "Unexpected ${RNG_SOURCE}: cannot remove its clock() RNG fallback")
+endif()
+string(REGEX REPLACE "\n#define ANSI_RNG\r?\n" "\n" RNG_TEXT "${RNG_TEXT}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/rng_get_bytes.c" "${RNG_TEXT}")
+list(REMOVE_ITEM LIBTOMCRYPT_SOURCES "${RNG_SOURCE}")
+list(APPEND LIBTOMCRYPT_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/rng_get_bytes.c")
+
+add_library(sqlcipher_libtomcrypt STATIC ${LIBTOMCRYPT_SOURCES} ltc_secure_free.c)
 set_target_properties(sqlcipher_libtomcrypt PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sqlcipher_libtomcrypt PRIVATE "${LIBTOMCRYPT_SOURCE_DIR}/src/headers")
-target_compile_definitions(sqlcipher_libtomcrypt PRIVATE LTC_SOURCE)
+target_compile_definitions(sqlcipher_libtomcrypt PRIVATE LTC_SOURCE XFREE=ltc_secure_free LTC_CLEAN_STACK)
 
 add_library(sqlcipher_jni SHARED
         sqlcipher_jni.c
@@ -74,10 +88,11 @@ target_compile_definitions(sqlcipher_jni PRIVATE
         SQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown)
 
 if(MSVC)
-    target_compile_options(sqlcipher_libtomcrypt PRIVATE /O2)
+    target_compile_options(sqlcipher_libtomcrypt PRIVATE /O2 "/FI${CMAKE_CURRENT_SOURCE_DIR}/ltc_secure_free.h")
     target_compile_options(sqlcipher_jni PRIVATE /O2)
 else()
-    target_compile_options(sqlcipher_libtomcrypt PRIVATE -O2 -fvisibility=hidden)
+    target_compile_options(sqlcipher_libtomcrypt PRIVATE -O2 -fvisibility=hidden
+            "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/ltc_secure_free.h\"")
     target_compile_options(sqlcipher_jni PRIVATE -O2 -fvisibility=hidden)
 endif()
 

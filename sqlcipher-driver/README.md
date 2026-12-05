@@ -1,13 +1,13 @@
 # SQLCipher JVM driver
 
 This module is the Desktop JVM backend for Bitcoin Kit database encryption. It wraps the official
-[SQLCipher 4.17.0](https://github.com/sqlcipher/sqlcipher/tree/v4.17.0) core with the AndroidX
+[SQLCipher 4.21.0](https://github.com/sqlcipher/sqlcipher/tree/v4.21.0) core with the AndroidX
 `SQLiteDriver` API and bundles JNI libraries for Linux x64, Windows x64, and macOS ARM64.
 The Linux binary targets the `manylinux_2_28` / glibc 2.28 baseline.
 
 The native libraries are built from these exact revisions:
 
-- SQLCipher `810db22f575ee7cf94ea96a3e91622b5fcece3dc`
+- SQLCipher `367f8d64f4252a7c1dd478a56ebe4b31c66b1867`
 - LibTomCrypt `7e7eb695d581782f04b24dc444cbfde86af59853`
 
 The binaries are **not in this repository**: the `SQLCipher natives` workflow builds and tests them

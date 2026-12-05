@@ -21,9 +21,9 @@ mockitoKotlin = "5.4.0"
 mwebd = "1.0.4"
 robolectric = "4.16"
 room = "2.7.1"
-# SQLCipher Android 4.17.0 requires the SupportSQLite API from this line.
-androidxSqlite = "2.6.2"
-sqlcipher = "4.17.0"
+# SQLCipher Android 4.21.0 requires the SupportSQLite API from this line.
+androidxSqlite = "2.7.0"
+sqlcipher = "4.21.0"
 kotlinStdlibJdk7 = "2.0.21"
 rxandroid = "2.1.1"
 rxjava = "2.2.19"
@@ -64,6 +64,7 @@ robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectr
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
+androidx-sqlite = { group = "androidx.sqlite", name = "sqlite", version.ref = "androidxSqlite" }
 sqlite-bundled = { group = "androidx.sqlite", name = "sqlite-bundled", version.ref = "androidxSqlite" }
 sqlcipher-android = { group = "net.zetetic", name = "sqlcipher-android", version.ref = "sqlcipher" }
 rxandroid = { module = "io.reactivex.rxjava2:rxandroid", version.ref = "rxandroid" }
