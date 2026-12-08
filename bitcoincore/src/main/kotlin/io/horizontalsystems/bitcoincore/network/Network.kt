@@ -30,6 +30,8 @@ abstract class Network {
     abstract var dnsSeeds: List<String>
     abstract var addressVersion: Int
     abstract var addressSegwitHrp: String
+    // Blockchair shows Litecoin Taproot addresses with the pre-BIP-350 Bech32 checksum.
+    open val acceptsBech32Taproot = false
     abstract var addressScriptVersion: Int
     abstract val logTag: String
 

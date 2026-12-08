@@ -13,11 +13,11 @@ class OutputSetter(private val transactionDataSorterFactory: ITransactionDataSor
         val list = mutableListOf<TransactionOutput>()
 
         transaction.recipientAddress.let {
-            list.add(TransactionOutput(transaction.recipientValue, 0, it.lockingScript, it.scriptType, it.stringValue, it.lockingScriptPayload))
+            list.add(TransactionOutput(transaction.recipientValue, 0, it))
         }
 
         transaction.changeAddress?.let {
-            list.add(TransactionOutput(transaction.changeValue, 0, it.lockingScript, it.scriptType, it.stringValue, it.lockingScriptPayload))
+            list.add(TransactionOutput(transaction.changeValue, 0, it))
         }
 
         if (transaction.getPluginData().isNotEmpty()) {

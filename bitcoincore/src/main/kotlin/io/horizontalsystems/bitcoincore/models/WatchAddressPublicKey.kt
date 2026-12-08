@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore.models
 
+import io.horizontalsystems.bitcoincore.exceptions.AddressFormatException
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 
 class WatchAddressPublicKey(
@@ -27,6 +28,8 @@ class WatchAddressPublicKey(
             ScriptType.P2PK -> {
                 publicKey = data
             }
+
+            ScriptType.P2MR -> throw AddressFormatException("P2MR watch addresses are not supported")
 
             ScriptType.NULL_DATA,
             ScriptType.UNKNOWN -> {

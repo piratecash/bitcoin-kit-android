@@ -27,6 +27,7 @@ import io.horizontalsystems.bitcoincore.managers.UnspentOutputSelectorChain
 import io.horizontalsystems.bitcoincore.messages.MessageSignatureFormat
 import io.horizontalsystems.bitcoincore.messages.MessageSigner
 import io.horizontalsystems.bitcoincore.models.Address
+import io.horizontalsystems.bitcoincore.models.requireSendable
 import io.horizontalsystems.bitcoincore.models.BalanceInfo
 import io.horizontalsystems.bitcoincore.models.BitcoinPaymentData
 import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
@@ -450,17 +451,8 @@ class BitcoinCore(
         return transactionCreator?.broadcastRawTransaction(rawTransactionHex) ?: throw CoreError.ReadOnlyCore
     }
 
-    fun transactionOutput(value: Long, address: String): TransactionOutput {
-        val converted = addressConverter.convert(address)
-        return TransactionOutput(
-            value = value,
-            index = 0,
-            script = converted.lockingScript,
-            type = converted.scriptType,
-            address = converted.stringValue,
-            lockingScriptPayload = converted.lockingScriptPayload,
-        )
-    }
+    fun transactionOutput(value: Long, address: String): TransactionOutput =
+        TransactionOutput(value = value, index = 0, address = addressConverter.convert(address))
 
     fun receiveAddress(): String {
         return addressConverter.convert(publicKeyManager.receivePublicKey(), purpose.scriptType).stringValue
@@ -492,7 +484,7 @@ class BitcoinCore(
     }
 
     fun validateAddress(address: String, pluginData: Map<Byte, IPluginData> = mapOf()) {
-        pluginManager.validateAddress(addressConverter.convert(address), pluginData)
+        pluginManager.validateAddress(addressConverter.convert(address).requireSendable(), pluginData)
     }
 
     fun parsePaymentAddress(paymentAddress: String): BitcoinPaymentData {

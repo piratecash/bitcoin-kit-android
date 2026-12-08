@@ -108,15 +108,8 @@ class ReplacementTransactionBuilder(
         }.maxOrNull()
     }
 
-    private fun ownOutput(value: Long, address: Address, publicKey: PublicKey) = TransactionOutput(
-        value = value,
-        index = 0,
-        script = address.lockingScript,
-        type = address.scriptType,
-        address = address.stringValue,
-        lockingScriptPayload = address.lockingScriptPayload,
-        publicKey = publicKey
-    )
+    private fun ownOutput(value: Long, address: Address, publicKey: PublicKey) =
+        TransactionOutput(value = value, index = 0, address = address, publicKey = publicKey)
 
     private fun newChangeOutput(value: Long): TransactionOutput {
         val publicKey = publicKeyManager.changePublicKey()
@@ -437,16 +430,7 @@ class ReplacementTransactionBuilder(
 
             is ReplacementType.Cancel -> {
                 val dustValue = dustCalculator.dust(type.address.scriptType).toLong()
-                val fixedOutputs = listOf(
-                    TransactionOutput(
-                        value = dustValue,
-                        index = 0,
-                        script = type.address.lockingScript,
-                        type = type.address.scriptType,
-                        address = type.address.stringValue,
-                        lockingScriptPayload = type.address.lockingScriptPayload
-                    )
-                )
+                val fixedOutputs = listOf(TransactionOutput(value = dustValue, index = 0, address = type.address))
                 replacementTxMinSize = sizeCalculator.transactionSize(fixedUtxo, fixedOutputs)
                 val removableOutputsValue = originalFullInfo.outputs.sumOf { it.value } - dustValue
                 val confirmedUtxoTotalValue = unspentOutputProvider.getConfirmedSpendableUtxo(UtxoFilters()).sumOf { it.output.value }

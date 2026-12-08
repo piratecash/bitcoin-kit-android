@@ -77,6 +77,16 @@ class TransactionOutput() {
         publicKey?.let { setPublicKey(it) }
     }
 
+    constructor(value: Long, index: Int, address: Address, publicKey: PublicKey? = null) : this(
+        value = value,
+        index = index,
+        script = requireSendableScript(address.lockingScript),
+        type = address.scriptType,
+        address = address.stringValue,
+        lockingScriptPayload = address.lockingScriptPayload,
+        publicKey = publicKey
+    )
+
     constructor(output: TransactionOutput) : this() {
          value = output.value
          lockingScript = output.lockingScript

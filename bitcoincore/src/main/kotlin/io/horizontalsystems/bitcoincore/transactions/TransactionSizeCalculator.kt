@@ -30,7 +30,8 @@ class TransactionSizeCalculator {
             ScriptType.P2WPKH to 22,
             ScriptType.P2WSH to 34,
             ScriptType.P2WPKHSH to 23,
-            ScriptType.P2TR to 34
+            ScriptType.P2TR to 34,
+            ScriptType.P2MR to 34
     )
 
     fun outputSize(scripType: ScriptType): Int {

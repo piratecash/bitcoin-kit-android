@@ -11,6 +11,7 @@ class MainNetLitecoin : Network() {
     override var bip32HeaderPriv: Int = 0x0488ADE4  // The 4 byte header that serializes in base58 to "xprv"
     override var addressVersion: Int = 0x30
     override var addressSegwitHrp: String = "ltc"
+    override val acceptsBech32Taproot = true
     override var addressScriptVersion: Int = 0x32
     override var coinType: Int = 2
     override val blockchairChainId: String = "litecoin"

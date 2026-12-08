@@ -880,14 +880,7 @@ class LitecoinKit : AbstractKit {
                 null
             } ?: bitcoinCore.address(bitcoinCore.changePublicKey())
 
-            return TransactionOutput(
-                value = value,
-                index = 0,
-                script = changeAddress.lockingScript,
-                type = changeAddress.scriptType,
-                address = changeAddress.stringValue,
-                lockingScriptPayload = changeAddress.lockingScriptPayload,
-            )
+            return TransactionOutput(value = value, index = 0, address = changeAddress)
         }
 
         override fun serialize(transaction: FullTransaction): ByteArray {
@@ -980,7 +973,7 @@ class LitecoinKit : AbstractKit {
 
         //  extending bitcoinCore
 
-        val bech32AddressConverter = SegwitAddressConverter(network.addressSegwitHrp)
+        val bech32AddressConverter = SegwitAddressConverter(network)
         val base58AddressConverter = Base58AddressConverter(network.addressVersion, network.addressScriptVersion)
 
         bitcoinCore.prependAddressConverter(bech32AddressConverter)
@@ -1010,7 +1003,7 @@ class LitecoinKit : AbstractKit {
 
     private fun parseAddress(address: String, network: Network): Address {
         val addressConverter = AddressConverterChain().apply {
-            prependConverter(SegwitAddressConverter(network.addressSegwitHrp))
+            prependConverter(SegwitAddressConverter(network))
             prependConverter(Base58AddressConverter(network.addressVersion, network.addressScriptVersion))
         }
         return addressConverter.convert(address)
@@ -1276,9 +1269,7 @@ class LitecoinKit : AbstractKit {
 
                 Purpose.BIP84,
                 Purpose.BIP86 -> {
-                    addressConverter.prependConverter(
-                        SegwitAddressConverter(network.addressSegwitHrp)
-                    )
+                    addressConverter.prependConverter(SegwitAddressConverter(network))
                 }
             }
 
