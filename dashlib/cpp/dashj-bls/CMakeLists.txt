@@ -58,6 +58,9 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
     set(CMAKE_SHARED_LINKER_FLAGS
         "${CMAKE_SHARED_LINKER_FLAGS} -static-libgcc -static-libstdc++")
+    # Export only the JNI entry points: the folded-in libstdc++ has GNU-unique symbols that bind
+    # process-wide and corrupt the locale of the system libstdc++ other natives (skiko) use.
+    target_link_options(dashjbls PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/dashjbls.map")
 endif()
 
 # Find Java
