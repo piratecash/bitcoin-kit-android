@@ -694,9 +694,9 @@ class LitecoinMwebEngineLifecycleTest {
 
         engine.start()
         daemonClient.emitUtxoError(UnsatisfiedLinkError("missing native library"))
-        waitUntil { daemonClient.stopCount == 1 }
+        // The daemon is stopped before the stream is closed, so wait for the later of the two.
+        waitUntil { daemonClient.stopCount == 1 && daemonClient.closedUtxoStreams == 1 }
 
-        assertEquals(1, daemonClient.closedUtxoStreams)
         assertFalse(daemonClient.running)
         assertThrows(MwebError.SyncFailure::class.java) {
             engine.sendInfo(MwebSendRequest.MwebToMweb(mwebDestination(), 50, 1), publicOptions())
@@ -730,9 +730,9 @@ class LitecoinMwebEngineLifecycleTest {
 
         engine.start()
         daemonClient.failNextStatus(TimeoutException("status timeout"))
-        waitUntil { daemonClient.stopCount == 1 }
+        // The daemon is stopped before the stream is closed, so wait for the later of the two.
+        waitUntil { daemonClient.stopCount == 1 && daemonClient.closedUtxoStreams == 1 }
 
-        assertEquals(1, daemonClient.closedUtxoStreams)
         assertFalse(daemonClient.running)
         assertTrue(uncaughtErrors.isEmpty())
     }
@@ -2008,8 +2008,10 @@ class LitecoinMwebEngineLifecycleTest {
         val broadcastRawTransactions = mutableListOf<ByteArray>()
         var startCount = 0
             private set
+        @Volatile
         var closedUtxoStreams = 0
             private set
+        @Volatile
         var stopCount = 0
             private set
         val spentRequests = mutableListOf<List<String>>()
