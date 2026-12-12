@@ -36,7 +36,7 @@ class UnspentOutputQueue(
         val limit = parameters.outputsLimit
         if (limit != null && limit > 0 && selectedOutputs.size > limit) {
             totalValue -= selectedOutputs.firstOrNull()?.output?.value ?: 0
-            selectedOutputs.removeFirst()
+            selectedOutputs.removeAt(0)
         }
     }
 

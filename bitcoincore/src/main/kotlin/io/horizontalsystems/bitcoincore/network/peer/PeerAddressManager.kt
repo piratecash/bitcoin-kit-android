@@ -39,6 +39,9 @@ class PeerAddressManager(private val network: Network, private val storage: ISto
         lookupDnsSeeds(force = true)
     }
 
+    // Discovery drops a lookup while another runs or cools down; the ordinary lookup then still covers every seed.
+    override fun forgetCheckedSeeds() = checkedHosts.clear()
+
     @Synchronized
     override fun addIps(host: String?, ips: List<String>) {
         if (ips.isNotEmpty() && host != null) {

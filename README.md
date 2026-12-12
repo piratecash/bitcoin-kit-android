@@ -392,6 +392,7 @@ We allow maximum 0.5 BTC to be locked. We assume that's an acceptable amount to 
 ## Prerequisites
 * JDK >= 1.8
 * Android 6 (minSdkVersion 24) or greater
+* compileSdk 36 or newer in the consuming app (required by SQLCipher for Android 4.21)
 
 ## Installation
 Add the JitPack to module build.gradle

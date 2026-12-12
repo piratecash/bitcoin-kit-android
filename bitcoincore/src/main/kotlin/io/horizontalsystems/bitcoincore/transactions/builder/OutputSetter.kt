@@ -1,10 +1,10 @@
 package io.horizontalsystems.bitcoincore.transactions.builder
 
 import io.horizontalsystems.bitcoincore.core.ITransactionDataSorterFactory
-import io.horizontalsystems.bitcoincore.io.BitcoinOutput
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
 import io.horizontalsystems.bitcoincore.transactions.scripts.OP_RETURN
+import io.horizontalsystems.bitcoincore.transactions.scripts.OpCodes
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 
 class OutputSetter(private val transactionDataSorterFactory: ITransactionDataSorterFactory) {
@@ -13,11 +13,11 @@ class OutputSetter(private val transactionDataSorterFactory: ITransactionDataSor
         val list = mutableListOf<TransactionOutput>()
 
         transaction.recipientAddress.let {
-            list.add(TransactionOutput(transaction.recipientValue, 0, it.lockingScript, it.scriptType, it.stringValue, it.lockingScriptPayload))
+            list.add(TransactionOutput(transaction.recipientValue, 0, it))
         }
 
         transaction.changeAddress?.let {
-            list.add(TransactionOutput(transaction.changeValue, 0, it.lockingScript, it.scriptType, it.stringValue, it.lockingScriptPayload))
+            list.add(TransactionOutput(transaction.changeValue, 0, it))
         }
 
         if (transaction.getPluginData().isNotEmpty()) {
@@ -32,10 +32,7 @@ class OutputSetter(private val transactionDataSorterFactory: ITransactionDataSor
         val sorted = transactionDataSorterFactory.sorter(sortType).sortOutputs(list).toMutableList()
 
         transaction.memo?.let { memo ->
-            val data = BitcoinOutput()
-                .writeByte(OP_RETURN)
-                .writeString(memo)
-                .toByteArray()
+            val data = OpCodes.nullData(memo.toByteArray(Charsets.UTF_8))
 
             sorted.add(TransactionOutput(0, 0, data, ScriptType.NULL_DATA))
         }
