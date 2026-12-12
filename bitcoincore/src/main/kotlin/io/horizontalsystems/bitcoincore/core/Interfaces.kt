@@ -230,6 +230,7 @@ interface IPeerAddressManager {
     val hasFreshIps: Boolean
     fun getIp(): String?
     fun refreshPeerAddresses()
+    fun forgetCheckedSeeds() = Unit
     fun addIps(host: String?, ips: List<String>)
     fun addUnreachedHosts(host: String)
     fun markFailed(ip: String)

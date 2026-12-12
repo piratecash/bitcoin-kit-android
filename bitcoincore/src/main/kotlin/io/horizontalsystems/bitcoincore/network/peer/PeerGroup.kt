@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 
 open class PeerGroup(
@@ -97,7 +98,10 @@ open class PeerGroup(
     private var lastLogTime = 0L
     private val logIntervalMs = 60_000L
     private var lastPeerAddressRefreshTime = 0L
-    private val peerAddressRefreshIntervalMs = 60_000L
+    internal var peerAddressRefreshIntervalMs = 60_000L
+
+    // Without peers no disconnect or address event is left to start the next attempt.
+    private var pendingReconnect: Future<*>? = null
 
     @Synchronized
     open fun start() {
@@ -122,6 +126,8 @@ open class PeerGroup(
     open fun stop() {
         running = false
         generation.incrementAndGet()
+        pendingReconnect?.cancel(true)
+        pendingReconnect = null
         peerManager.disconnectAll()
         getAddrRequestedHosts.clear()
         acceptedPeerHosts.clear()
@@ -310,9 +316,10 @@ open class PeerGroup(
 
     @Synchronized
     private fun connectPeersIfRequired() {
-        if (!running || !connectionManager.isConnected) {
-            return
-        }
+        if (!running) return
+        // Armed even offline: the group is not always restarted when connectivity returns.
+        if (peerManager.peersCount == 0) scheduleReconnect()
+        if (!connectionManager.isConnected) return
 
         for (i in peerManager.peersCount until peerCountToHold) {
             val ip = hostManager.getIp() ?: break
@@ -331,6 +338,33 @@ open class PeerGroup(
             requestMorePeerAddressesIfNeeded()
         }
         refreshPeerAddressesIfNeeded()
+    }
+
+    private fun scheduleReconnect() {
+        if (pendingReconnect != null) return
+        val lifecycle = generation.get()
+        pendingReconnect = executorService.submit {
+            try {
+                Thread.sleep(peerAddressRefreshIntervalMs)
+            } catch (e: InterruptedException) {
+                return@submit
+            }
+            onReconnectTimer(lifecycle)
+        }
+    }
+
+    @Synchronized
+    private fun onReconnectTimer(lifecycle: Int) {
+        if (lifecycle != generation.get()) return
+        pendingReconnect = null
+        if (peerManager.peersCount > 0) return
+
+        if (connectionManager.isConnected) {
+            lastPeerAddressRefreshTime = System.currentTimeMillis()
+            hostManager.forgetCheckedSeeds()
+            hostManager.refreshPeerAddresses()
+        }
+        connectPeersIfRequired()
     }
 
     private fun requestMorePeerAddressesIfNeeded() {
