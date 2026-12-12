@@ -41,7 +41,7 @@ class TransactionSender(
     private val maxRetriesCount: Int = 10,
     private val retriesPeriod: Int = 60,
     private val allowBroadcastFromUnsyncedPeers: Boolean,
-    private val minConnectedPeerSize: Int = DEFAULT_MIN_CONNECTED_PEER_SIZE,
+    val minConnectedPeerSize: Int = DEFAULT_MIN_CONNECTED_PEER_SIZE,
     private val logTag: String = "BitcoinCore",
     private val coroutineDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : IPeerTaskHandler, TransactionSendTimer.Listener, PeerGroup.Listener {
@@ -76,12 +76,10 @@ class TransactionSender(
     }
 
     fun resumeNetwork() {
-        if (!networkPaused) return
-
         networkPaused = false
-        // pauseNetwork() stopped the retry timer, and the peers-synced callback that would
-        // normally restart it may never come. The first tick stops itself if nothing is queued.
-        timer.startIfNotRunning()
+        // After a pause or a process restart nothing else restarts the retries until all peers
+        // sync, which may never happen. The first tick stops itself if nothing is queued.
+        scheduleRetry()
     }
 
     fun sendPendingTransactions() {
@@ -127,7 +125,7 @@ class TransactionSender(
 
         when (sendType) {
             BitcoinCore.SendType.P2P -> {
-                if (!sendViaP2P(listOf(broadcastTransaction))) {
+                if (sendViaP2P(listOf(broadcastTransaction)) == 0) {
                     // No peer attempted the transaction, so this must not consume the P2P retry budget.
                     recordBroadcastAttempt(broadcastTransaction)
                     queueBroadcastRetry(broadcastTransaction)
@@ -141,13 +139,53 @@ class TransactionSender(
                 try {
                     queueExternalBroadcast(broadcastTransaction)
                     return@withContext broadcastViaAPI(broadcastTransaction, sendType.blockchairApi) {
-                        sendViaP2P(listOf(broadcastTransaction))
+                        sendViaP2P(listOf(broadcastTransaction)) > 0
                     }
                 } catch (cancellation: CancellationException) {
                     storage.getSentTransaction(transaction.header.hash)?.let { queuedTransaction ->
                         storage.deleteSentTransaction(queuedTransaction)
                     }
                     throw cancellation
+                }
+            }
+        }
+    }
+
+    /** True when a SentTransaction row exists for [hash]; null on the API send type, where it is written before the HTTP call. */
+    fun hasBroadcastRecord(hash: ByteArray): Boolean? = when (sendType) {
+        BitcoinCore.SendType.P2P -> storage.getSentTransaction(hash) != null
+        is BitcoinCore.SendType.API -> null
+    }
+
+    /** Sends an own NEW transaction now, bypassing the retry throttle and restarting its retry budget. */
+    suspend fun rebroadcastTransaction(hash: ByteArray): RebroadcastResult = withContext(coroutineDispatcher) {
+        if (networkPaused) return@withContext RebroadcastResult.NoRecipients
+        val transaction = storage.getFullTransaction(hash) ?: return@withContext RebroadcastResult.NotPending
+        storage.getSentTransaction(hash)?.let { sentTransaction ->
+            sentTransaction.retriesCount = 0
+            storage.updateSentTransaction(sentTransaction)
+        }
+        val broadcastTransaction = BroadcastTransaction(transaction)
+
+        when (sendType) {
+            BitcoinCore.SendType.P2P -> {
+                val recipients = sendViaP2P(listOf(broadcastTransaction))
+                if (recipients > 0) RebroadcastResult.Submitted(recipients) else RebroadcastResult.NoRecipients
+            }
+
+            is BitcoinCore.SendType.API -> {
+                var fallbackRecipients: Int? = null
+                val status = broadcastViaAPI(broadcastTransaction, sendType.blockchairApi) {
+                    // The HTTP call may outlive pauseNetwork()/dispose(); the shared peer group must not get it then.
+                    if (networkPaused) return@broadcastViaAPI false
+                    val recipients = sendViaP2P(listOf(broadcastTransaction))
+                    fallbackRecipients = recipients
+                    recipients > 0
+                }
+                when (status) {
+                    RawTransactionBroadcastStatus.Submitted -> RebroadcastResult.Submitted(fallbackRecipients)
+                    RawTransactionBroadcastStatus.Queued -> RebroadcastResult.NoRecipients
+                    RawTransactionBroadcastStatus.AlreadyKnown -> RebroadcastResult.NotPending
                 }
             }
         }
@@ -185,14 +223,16 @@ class TransactionSender(
 
         val syncedPeerHosts = initialBlockDownload.syncedPeers.map { it.host }.toSet()
         val readyPeers = peerManager.readyPears()
+        val peersToSend = readyPeers
             .filter { it != freeSyncedPeer }
             .sortedBy { it.host in syncedPeerHosts } // not synced first
 
-        if (readyPeers.size == 1) {
-            return readyPeers
+        return when (peersToSend.size) {
+            // Only the free synced peer is ready: sending through it beats not sending at all.
+            0 -> readyPeers
+            1 -> peersToSend
+            else -> peersToSend.take(peersToSend.size / 2)
         }
-
-        return readyPeers.take(readyPeers.size / 2)
     }
 
     private fun send(transactions: List<BroadcastTransaction>) {
@@ -218,7 +258,7 @@ class TransactionSender(
             if (networkPaused) return@launch
 
             broadcastViaAPI(transaction, blockchairApi) {
-                !networkPaused && sendViaP2P(listOf(transaction))
+                !networkPaused && sendViaP2P(listOf(transaction)) > 0
             }
         }
     }
@@ -259,17 +299,18 @@ class TransactionSender(
         }
     }
 
-    private fun sendViaP2P(transactions: List<BroadcastTransaction>): Boolean {
+    // Returns the number of peers the transactions were handed to; 0 leaves them to the retry timer.
+    private fun sendViaP2P(transactions: List<BroadcastTransaction>): Int {
+        scheduleRetry()
+
         val peers = getPeersToSend()
         if (peers.isEmpty()) {
             log.d {
                 "Skipping peer-to-peer broadcast. connected=${peerManager.peersCount}, " +
                 "synced=${initialBlockDownload.syncedPeers.size}, ready=${peerManager.readyPears().size}"
             }
-            return false
+            return 0
         }
-
-        timer.startIfNotRunning()
 
         transactions.forEach { transaction ->
             if (!transactionSendStart(transaction, peers)) {
@@ -282,7 +323,7 @@ class TransactionSender(
                 peer.addTask(task)
             }
         }
-        return true
+        return peers.size
     }
 
     private fun pendingBroadcastTransactions(): List<BroadcastTransaction> {
@@ -337,11 +378,16 @@ class TransactionSender(
     private fun queueBroadcastRetry(transaction: BroadcastTransaction) {
         val txHash = transaction.transaction.header.hash.toReversedHex()
         ensureDiagnostics(transaction.transaction.header.hash)
+        // Scheduled again after the row is persisted: a tick between the send and the write may have stopped the timer.
+        scheduleRetry()
+        log.w { "API fallback could not broadcast tx=$txHash because no eligible peers were available. Queued for retry." }
+    }
+
+    private fun scheduleRetry() {
         // While paused the timer would tick without sending anything; resumeNetwork() restarts it.
         if (!networkPaused) {
             timer.startIfNotRunning()
         }
-        log.w { "API fallback could not broadcast tx=$txHash because no eligible peers were available. Queued for retry." }
     }
 
     private fun buildBroadcastAttempt(transaction: BroadcastTransaction, storedTransaction: SentTransaction?): SentTransaction {

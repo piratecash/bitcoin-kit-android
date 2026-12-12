@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.transactions
 
 import org.mockito.kotlin.any
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
@@ -25,6 +26,7 @@ import io.horizontalsystems.bitcoincore.network.peer.task.PeerTask
 import io.horizontalsystems.bitcoincore.network.peer.task.SendTransactionTask
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,7 +90,7 @@ class TransactionSenderApiBroadcastTest {
         transactionSender.sendPendingTransactions()
 
         verify(storage).recordBroadcastAttemptIfPending(sentTransactionCaptor.capture())
-        verify(timer).startIfNotRunning()
+        verify(timer, atLeastOnce()).startIfNotRunning()
         verify(transactionSyncer, never()).handleInvalid(transaction)
         verify(transactionSyncer, never()).handleRelayed(any())
 
@@ -271,6 +273,74 @@ class TransactionSenderApiBroadcastTest {
 
         verify(transactionSyncer).handleInvalid(transaction)
         verify(storage).deleteSentTransaction(sentTransaction)
+    }
+
+    @Test
+    fun rebroadcastTransaction_apiAccepts_submittedWithoutRecipientCount() = runBlocking {
+        val transaction = Fixtures.transactionP2WPKH
+        whenever(storage.getFullTransaction(transaction.header.hash)).thenReturn(transaction)
+
+        val result = transactionSender.rebroadcastTransaction(transaction.header.hash)
+
+        assertEquals(RebroadcastResult.Submitted(null), result)
+        verify(blockchairApi).broadcastTransaction(any())
+        verify(transactionSyncer).handleRelayed(listOf(transaction))
+    }
+
+    @Test
+    fun rebroadcastTransaction_apiFailsAndNoPeers_noRecipients() = runBlocking {
+        val transaction = Fixtures.transactionP2WPKH
+        whenever(storage.getFullTransaction(transaction.header.hash)).thenReturn(transaction)
+        whenever(blockchairApi.broadcastTransaction(any())).thenThrow(RuntimeException("timeout"))
+        whenever(peerManager.peersCount).thenReturn(0)
+        whenever(peerManager.readyPears()).thenReturn(emptyList())
+        whenever(initialBlockDownload.syncedPeers).thenReturn(CopyOnWriteArrayList())
+
+        val result = transactionSender.rebroadcastTransaction(transaction.header.hash)
+
+        assertEquals(RebroadcastResult.NoRecipients, result)
+        verify(timer, atLeastOnce()).startIfNotRunning()
+    }
+
+    @Test
+    fun rebroadcastTransaction_apiFailsWithPeer_submittedWithFallbackRecipients() = runBlocking {
+        val transaction = Fixtures.transactionP2WPKH
+        val peer = mock<Peer> {
+            on { ready } doReturn true
+            on { host } doReturn "peer0"
+        }
+        whenever(storage.getFullTransaction(transaction.header.hash)).thenReturn(transaction)
+        whenever(blockchairApi.broadcastTransaction(any())).thenThrow(RuntimeException("api down"))
+        whenever(peerManager.peersCount).thenReturn(2)
+        whenever(peerManager.readyPears()).thenReturn(listOf(peer))
+        whenever(initialBlockDownload.syncedPeers).thenReturn(CopyOnWriteArrayList())
+
+        val result = transactionSender.rebroadcastTransaction(transaction.header.hash)
+
+        assertEquals(RebroadcastResult.Submitted(1), result)
+        verify(peer).addTask(any<SendTransactionTask>())
+    }
+
+    @Test
+    fun rebroadcastTransaction_apiFailsAfterPause_noRecipientsWithoutPeerTask() = runBlocking {
+        val transaction = Fixtures.transactionP2WPKH
+        val peer = mock<Peer> {
+            on { ready } doReturn true
+            on { host } doReturn "peer0"
+        }
+        whenever(storage.getFullTransaction(transaction.header.hash)).thenReturn(transaction)
+        whenever(blockchairApi.broadcastTransaction(any())).thenAnswer {
+            transactionSender.pauseNetwork()
+            throw RuntimeException("api down")
+        }
+        whenever(peerManager.peersCount).thenReturn(2)
+        whenever(peerManager.readyPears()).thenReturn(listOf(peer))
+        whenever(initialBlockDownload.syncedPeers).thenReturn(CopyOnWriteArrayList())
+
+        val result = transactionSender.rebroadcastTransaction(transaction.header.hash)
+
+        assertEquals(RebroadcastResult.NoRecipients, result)
+        verify(peer, never()).addTask(any<SendTransactionTask>())
     }
 
     private class FakeRequester : PeerTask.Requester {

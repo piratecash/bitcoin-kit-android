@@ -20,6 +20,8 @@ import io.horizontalsystems.bitcoincore.storage.FullTransaction
 import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UnspentOutputInfo
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
+import io.horizontalsystems.bitcoincore.transactions.RebroadcastResult
+import io.horizontalsystems.bitcoincore.transactions.TransactionBroadcastInfo
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 import io.reactivex.Maybe
 import io.reactivex.Single
@@ -353,6 +355,14 @@ abstract class AbstractKit {
 
     suspend fun broadcastRawTransaction(rawTransactionHex: String): RawTransactionBroadcastResult {
         return bitcoinCore.broadcastRawTransaction(rawTransactionHex)
+    }
+
+    fun transactionBroadcastInfo(transactionHash: String): TransactionBroadcastInfo {
+        return bitcoinCore.transactionBroadcastInfo(transactionHash)
+    }
+
+    suspend fun rebroadcastTransaction(transactionHash: String): RebroadcastResult {
+        return bitcoinCore.rebroadcastTransaction(transactionHash)
     }
 
     fun speedUpTransaction(

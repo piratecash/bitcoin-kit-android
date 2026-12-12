@@ -34,6 +34,7 @@ import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
 import io.horizontalsystems.bitcoincore.models.BlockInfo
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastResult
+import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionFilterType
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
@@ -60,6 +61,8 @@ import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UnspentOutputInfo
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
 import io.horizontalsystems.bitcoincore.transactions.AddressExtractor
+import io.horizontalsystems.bitcoincore.transactions.RebroadcastResult
+import io.horizontalsystems.bitcoincore.transactions.TransactionBroadcastInfo
 import io.horizontalsystems.bitcoincore.transactions.TransactionCreator
 import io.horizontalsystems.bitcoincore.transactions.TransactionFeeCalculator
 import io.horizontalsystems.bitcoincore.transactions.TransactionSender
@@ -228,6 +231,8 @@ class BitcoinCore(
 
     fun stop() {
         addressExtractor.stop()
+        // The sender runs its own retry timer, which syncManager.stop() does not reach; start() resumes it.
+        transactionSender?.pauseNetwork()
         syncManager.stop()
 
         // Snapshot the kit's listeners BEFORE detaching them so we still know
@@ -450,6 +455,57 @@ class BitcoinCore(
     suspend fun broadcastRawTransaction(rawTransactionHex: String): RawTransactionBroadcastResult {
         return transactionCreator?.broadcastRawTransaction(rawTransactionHex) ?: throw CoreError.ReadOnlyCore
     }
+
+    fun transactionBroadcastInfo(transactionHash: String): TransactionBroadcastInfo {
+        val transaction = storedTransaction(transactionHash)
+        val stage = transaction.broadcastStage()
+        val ownPending = transaction?.takeIf { stage == TransactionBroadcastInfo.Stage.Pending && it.isOwnOutgoing }
+
+        return TransactionBroadcastInfo(
+            stage = stage,
+            hasBroadcastRecord = ownPending?.let { transactionSender?.hasBroadcastRecord(it.hash) },
+            connectedPeers = peerManager.connected().size,
+            readyPeers = peerManager.readyPears().size,
+            minPeers = transactionSender?.minConnectedPeerSize,
+        )
+    }
+
+    suspend fun rebroadcastTransaction(transactionHash: String): RebroadcastResult {
+        val sender = transactionSender ?: return RebroadcastResult.NotPending
+        val transaction = storedTransaction(transactionHash)
+
+        return when (transaction.broadcastStage()) {
+            TransactionBroadcastInfo.Stage.InNetwork,
+            TransactionBroadcastInfo.Stage.Confirmed -> RebroadcastResult.InNetwork
+
+            // A replaced (speed-up/cancel) original must not compete with its replacement again.
+            TransactionBroadcastInfo.Stage.Pending -> transaction?.takeIf { it.isOwnOutgoing && it.conflictingTxHash == null }
+                ?.let { sender.rebroadcastTransaction(it.hash) }
+                ?: RebroadcastResult.NotPending
+
+            TransactionBroadcastInfo.Stage.NotFound,
+            TransactionBroadcastInfo.Stage.Invalid -> RebroadcastResult.NotPending
+        }
+    }
+
+    // Accepts only the 64-hex reversed hash the kit exposes; anything else is not found.
+    private fun storedTransaction(transactionHash: String): Transaction? {
+        if (!Regex("[0-9a-fA-F]{64}").matches(transactionHash)) return null
+
+        val hash = transactionHash.hexToByteArray().reversedArray()
+        return storage.getTransaction(hash) ?: storage.getInvalidTransaction(hash)
+    }
+
+    private fun Transaction?.broadcastStage(): TransactionBroadcastInfo.Stage = when {
+        this == null -> TransactionBroadcastInfo.Stage.NotFound
+        status == Transaction.Status.INVALID -> TransactionBroadcastInfo.Stage.Invalid
+        blockHash != null -> TransactionBroadcastInfo.Stage.Confirmed
+        status == Transaction.Status.NEW -> TransactionBroadcastInfo.Stage.Pending
+        else -> TransactionBroadcastInfo.Stage.InNetwork
+    }
+
+    private val Transaction.isOwnOutgoing: Boolean
+        get() = isMine && isOutgoing
 
     fun transactionOutput(value: Long, address: String): TransactionOutput =
         TransactionOutput(value = value, index = 0, address = addressConverter.convert(address))
