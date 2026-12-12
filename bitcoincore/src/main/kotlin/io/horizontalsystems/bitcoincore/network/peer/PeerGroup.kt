@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import io.horizontalsystems.bitcoincore.core.IConnectionManager
 import io.horizontalsystems.bitcoincore.core.IPeerAddressManager
 import io.horizontalsystems.bitcoincore.core.IPeerAddressManagerListener
+import io.horizontalsystems.bitcoincore.core.IPeerAddressSource
 import io.horizontalsystems.bitcoincore.network.Network
 import io.horizontalsystems.bitcoincore.network.messages.AddrMessage
 import io.horizontalsystems.bitcoincore.network.messages.IMessage
@@ -13,6 +14,12 @@ import io.horizontalsystems.bitcoincore.network.messages.NetworkMessageSerialize
 import io.horizontalsystems.bitcoincore.network.messages.RejectMessage
 import io.horizontalsystems.bitcoincore.network.peer.task.PeerTask
 import io.horizontalsystems.bitcoincore.network.transport.TransportException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -103,6 +110,12 @@ open class PeerGroup(
     // Without peers no disconnect or address event is left to start the next attempt.
     private var pendingReconnect: Future<*>? = null
 
+    /** Asked for addresses wherever the group refreshes them; for networks whose addresses the app supplies. */
+    @Volatile
+    var peerAddressSource: IPeerAddressSource? = null
+    private val sourceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var sourceLookup: Job? = null
+
     @Synchronized
     open fun start() {
         if (running) {
@@ -119,6 +132,8 @@ open class PeerGroup(
         running = true
         peerCountConnected = 0
         peerGroupListeners.forEach { it.onStart() }
+        // Not through the refresh throttle: its timestamp survives stop(), and a restart follows a network change.
+        if (connectionManager.isConnected) askPeerAddressSource()
         connectPeersIfRequired()
     }
 
@@ -128,6 +143,8 @@ open class PeerGroup(
         generation.incrementAndGet()
         pendingReconnect?.cancel(true)
         pendingReconnect = null
+        // The reference is kept: a lookup blocked in I/O outlives the cancel and must not get a twin after a restart.
+        sourceLookup?.cancel()
         peerManager.disconnectAll()
         getAddrRequestedHosts.clear()
         acceptedPeerHosts.clear()
@@ -362,7 +379,7 @@ open class PeerGroup(
         if (connectionManager.isConnected) {
             lastPeerAddressRefreshTime = System.currentTimeMillis()
             hostManager.forgetCheckedSeeds()
-            hostManager.refreshPeerAddresses()
+            refreshAddresses()
         }
         connectPeersIfRequired()
     }
@@ -383,7 +400,29 @@ open class PeerGroup(
         if (now - lastPeerAddressRefreshTime < peerAddressRefreshIntervalMs) return
 
         lastPeerAddressRefreshTime = now
+        refreshAddresses()
+    }
+
+    private fun refreshAddresses() {
         hostManager.refreshPeerAddresses()
+        askPeerAddressSource()
+    }
+
+    private fun askPeerAddressSource() {
+        val source = peerAddressSource ?: return
+        if (sourceLookup?.isCompleted == false) return
+        val lifecycle = generation.get()
+        sourceLookup = sourceScope.launch {
+            try {
+                val ips = source.peerAddresses()
+                log.i { "Peer address source gave ${ips.size} addresses" }
+                if (ips.isNotEmpty() && lifecycle == generation.get()) addPeers(ips)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.w(e) { "Peer address source failed" }
+            }
+        }
     }
 
     //

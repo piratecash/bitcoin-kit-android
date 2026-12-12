@@ -15,6 +15,7 @@ import io.horizontalsystems.bitcoincore.blocks.validators.BlockValidatorChain
 import io.horizontalsystems.bitcoincore.blocks.validators.BlockValidatorSet
 import io.horizontalsystems.bitcoincore.blocks.validators.ProofOfWorkValidator
 import io.horizontalsystems.bitcoincore.core.IConnectionManager
+import io.horizontalsystems.bitcoincore.core.IPeerAddressSource
 import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
 import io.horizontalsystems.bitcoincore.extensions.toReversedHex
 import io.horizontalsystems.bitcoincore.managers.ApiSyncStateManager
@@ -588,6 +589,12 @@ class DashKit : AbstractKit, IInstantTransactionDelegate, BitcoinCore.Listener {
             )
         )
     }
+
+    var peerAddressSource: IPeerAddressSource?
+        get() = bitcoinCore.peerGroup.peerAddressSource
+        set(value) {
+            bitcoinCore.peerGroup.peerAddressSource = value
+        }
 
     fun addPeers(dnsList: List<String>) {
         coroutineScope.launch {

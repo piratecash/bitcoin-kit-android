@@ -11,10 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
-import java.net.Inet6Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 
@@ -71,7 +68,7 @@ class PeerDiscover(private val peerAddressManager: IPeerAddressManager, private 
 
     private fun lookupHost(host: String, proxy: InetSocketAddress?): Boolean {
         val ips = try {
-            resolve(host, proxy)
+            NetworkUtils.resolveIpv4(host, proxy)
         } catch (e: IOException) {
             logger.warning("$tag: Cannot reach SOCKS proxy to look up host: $host, ${e.message}")
             return false
@@ -86,21 +83,6 @@ class PeerDiscover(private val peerAddressManager: IPeerAddressManager, private 
         logger.info("$tag: Fetched ${ips.size} peer addresses from host: $host")
         peerAddressManager.addIps(host, ips)
         return ips.isNotEmpty()
-    }
-
-    /** Null when the host does not resolve; throws IOException when the proxy cannot be used. */
-    private fun resolve(host: String, proxy: InetSocketAddress?): List<String>? {
-        if (proxy != null) {
-            return NetworkUtils.resolveThroughSocks(host, proxy)?.let { listOf(it) }
-        }
-
-        return try {
-            InetAddress.getAllByName(host)
-                .filter { it !is Inet6Address }
-                .mapNotNull { it.hostAddress }
-        } catch (e: UnknownHostException) {
-            null
-        }
     }
 
     companion object {

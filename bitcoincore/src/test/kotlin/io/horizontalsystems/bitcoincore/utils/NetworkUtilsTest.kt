@@ -54,6 +54,56 @@ class NetworkUtilsTest {
     }
 
     @Test
+    fun resolvePeerHost_ipv4Literal_noProxyRoundTrip() {
+        FakeSocksServer(FakeSocksServer.ipv4Reply(203, 0, 113, 7)).use { server ->
+            server.useAsSystemProxy()
+
+            assertEquals(listOf("1.2.3.4"), NetworkUtils.resolvePeerHost("1.2.3.4"))
+            assertEquals(emptyList<String>(), server.resolvedHosts)
+        }
+    }
+
+    @Test
+    fun resolvePeerHost_outOfRangeOctets_resolvedThroughProxy() {
+        FakeSocksServer(FakeSocksServer.HOST_UNREACHABLE_REPLY).use { server ->
+            server.useAsSystemProxy()
+
+            assertNull(NetworkUtils.resolvePeerHost("999.1.1.1"))
+            assertEquals(listOf("999.1.1.1"), server.resolvedHosts)
+        }
+    }
+
+    @Test
+    fun resolvePeerHost_leadingZeros_returnsCanonicalForm() {
+        assertEquals(listOf("1.2.3.4"), NetworkUtils.resolvePeerHost("001.02.3.004"))
+    }
+
+    @Test
+    fun resolvePeerHost_nonAsciiDigits_notTakenAsLiteral() {
+        FakeSocksServer(FakeSocksServer.HOST_UNREACHABLE_REPLY).use { server ->
+            server.useAsSystemProxy()
+
+            assertNull(NetworkUtils.resolvePeerHost("۱.۲.۳.۴"))
+        }
+    }
+
+    @Test
+    fun resolvePeerHost_nameThroughProxy_returnsProxyAnswer() {
+        FakeSocksServer(FakeSocksServer.ipv4Reply(203, 0, 113, 7)).use { server ->
+            server.useAsSystemProxy()
+
+            assertEquals(listOf("203.0.113.7"), NetworkUtils.resolvePeerHost("seed.example"))
+        }
+    }
+
+    @Test
+    fun resolvePeerHost_proxyUnreachable_returnsNull() {
+        setSocksProxy("127.0.0.1", closedPort().toString())
+
+        assertNull(NetworkUtils.resolvePeerHost("seed.example"))
+    }
+
+    @Test
     fun requireSocksProxyAddress_onlyHostSet_throwsIOException() {
         System.setProperty("socksProxyHost", "127.0.0.1")
 

@@ -93,6 +93,43 @@ object NetworkUtils {
         }
     }
 
+    /** Null when the host does not resolve; throws IOException when the proxy cannot be used. */
+    fun resolveIpv4(host: String, proxy: InetSocketAddress?): List<String>? {
+        if (proxy != null) {
+            return resolveThroughSocks(host, proxy)?.let { listOf(it) }
+        }
+
+        return try {
+            InetAddress.getAllByName(host)
+                .filter { it !is Inet6Address }
+                .mapNotNull { it.hostAddress }
+        } catch (e: UnknownHostException) {
+            null
+        }
+    }
+
+    /**
+     * For hosts supplied by the app: an IPv4 literal is returned as is, without a SOCKS round trip; a name goes through
+     * the proxy when one is set, never through local DNS. Null when it cannot be resolved.
+     */
+    fun resolvePeerHost(host: String): List<String>? {
+        canonicalIpv4(host)?.let { return listOf(it) }
+        return try {
+            resolveIpv4(host, requireSocksProxyAddress())
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /** Stored addresses are keyed by their text, so "001.2.3.4" must become "1.2.3.4". */
+    private fun canonicalIpv4(host: String): String? {
+        val octets = host.split('.')
+        val isLiteral = octets.size == 4 && octets.all { octet ->
+            octet.length in 1..3 && octet.all { it in '0'..'9' } && octet.toInt() <= 255
+        }
+        return if (isLiteral) octets.joinToString(".") { it.toInt().toString() } else null
+    }
+
     private const val SOCKS_VERSION: Byte = 0x05
     private const val SOCKS_RESOLVE: Byte = 0xF0.toByte()
     private const val ADDRESS_TYPE_IPV4: Byte = 0x01

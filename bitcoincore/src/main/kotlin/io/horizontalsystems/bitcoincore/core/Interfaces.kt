@@ -238,6 +238,11 @@ interface IPeerAddressManager {
     fun markConnected(peer: Peer)
 }
 
+interface IPeerAddressSource {
+    /** IPv4 addresses to connect to. Called on an IO thread whenever the group needs more addresses. */
+    suspend fun peerAddresses(): List<String>
+}
+
 interface IPeerAddressManagerListener {
     fun onAddAddress()
 }
