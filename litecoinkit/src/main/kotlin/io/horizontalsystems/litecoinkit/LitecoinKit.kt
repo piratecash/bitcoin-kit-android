@@ -1,5 +1,7 @@
 package io.horizontalsystems.litecoinkit
 
+import com.piratecash.mwebd.Mwebd
+import com.piratecash.mwebd.MwebdAccountKeys
 import io.horizontalsystems.bitcoincore.AbstractKit
 import io.horizontalsystems.bitcoincore.BitcoinCore
 import io.horizontalsystems.bitcoincore.BitcoinCore.KitState
@@ -66,6 +68,7 @@ import io.horizontalsystems.litecoinkit.mweb.MwebBalance
 import io.horizontalsystems.litecoinkit.mweb.MwebConfig
 import io.horizontalsystems.litecoinkit.mweb.MwebError
 import io.horizontalsystems.litecoinkit.mweb.MwebFiles
+import io.horizontalsystems.litecoinkit.mweb.MwebKeyManager
 import io.horizontalsystems.litecoinkit.mweb.MwebPublicPegInSender
 import io.horizontalsystems.litecoinkit.mweb.MwebPublicSendConfig
 import io.horizontalsystems.litecoinkit.mweb.MwebPublicSendOptions
@@ -78,6 +81,7 @@ import io.horizontalsystems.litecoinkit.mweb.MwebSignedRawTransaction
 import io.horizontalsystems.litecoinkit.mweb.MwebSyncState
 import io.horizontalsystems.litecoinkit.mweb.MwebUtxo
 import io.horizontalsystems.litecoinkit.mweb.address.MwebAddressCodec
+import io.horizontalsystems.litecoinkit.mweb.address.MwebAddressPool
 import io.horizontalsystems.litecoinkit.validators.LegacyDifficultyAdjustmentValidator
 import io.horizontalsystems.litecoinkit.validators.ProofOfWorkValidator
 import java.util.concurrent.ConcurrentHashMap
@@ -1300,6 +1304,21 @@ class LitecoinKit : AbstractKit {
                 network(networkType),
                 addressConverter(purpose, network(networkType))
             )
+        }
+
+        /**
+         * Mainnet MWEB receive address of the wallet with [seed], without starting a kit: the one a running kit's
+         * address pool gives as its receive address. Blocks on native code.
+         */
+        fun mwebReceiveAddress(seed: ByteArray): String {
+            val keys = MwebKeyManager(seed).accountKeys()
+            val accountKeys = MwebdAccountKeys(
+                scanSecret = keys.scanSecret,
+                spendSecret = keys.spendSecret,
+                spendPublicKey = keys.spendPublicKey,
+            )
+            val index = MwebAddressPool.FIRST_RECEIVE_INDEX
+            return Mwebd.addressesMainnet(accountKeys, index, index).single()
         }
     }
 
