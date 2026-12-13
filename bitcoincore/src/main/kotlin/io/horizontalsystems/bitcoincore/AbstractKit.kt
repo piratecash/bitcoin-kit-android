@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore
 
 import io.horizontalsystems.bitcoincore.core.IPluginData
+import io.horizontalsystems.bitcoincore.messages.MessageSignatureFormat
 import io.horizontalsystems.bitcoincore.models.BitcoinPaymentData
 import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
 import io.horizontalsystems.bitcoincore.models.PublicKey
@@ -9,7 +10,9 @@ import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionFilterType
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
 import io.horizontalsystems.bitcoincore.models.UsedAddress
+import io.horizontalsystems.bitcoincore.network.BitcoinNetworkErrorListener
 import io.horizontalsystems.bitcoincore.network.Network
+import io.horizontalsystems.bitcoincore.network.NetworkErrorListenerHolder
 import io.horizontalsystems.bitcoincore.rbf.ReplacementTransaction
 import io.horizontalsystems.bitcoincore.rbf.ReplacementTransactionInfo
 import io.horizontalsystems.bitcoincore.rbf.ReplacementType
@@ -17,13 +20,29 @@ import io.horizontalsystems.bitcoincore.storage.FullTransaction
 import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UnspentOutputInfo
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
+import io.horizontalsystems.bitcoincore.transactions.RebroadcastResult
+import io.horizontalsystems.bitcoincore.transactions.TransactionBroadcastInfo
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
+import io.reactivex.Maybe
 import io.reactivex.Single
 
 abstract class AbstractKit {
 
     protected abstract var bitcoinCore: BitcoinCore
     protected abstract var network: Network
+
+    /**
+     * Shared holder for the passive network-error observer. Threaded into every API
+     * provider at construction time; the app installs the actual listener AFTER the
+     * kit is built via [networkErrorListener] (same pattern as the existing listener).
+     */
+    val networkErrorHolder = NetworkErrorListenerHolder()
+
+    var networkErrorListener: BitcoinNetworkErrorListener?
+        get() = networkErrorHolder.listener
+        set(value) {
+            networkErrorHolder.listener = value
+        }
 
     fun getUnspentOutputs(filters: UtxoFilters): List<UnspentOutputInfo> {
         return bitcoinCore.getUnspentOutputs(filters)
@@ -47,6 +66,13 @@ abstract class AbstractKit {
         bitcoinCore.start()
     }
 
+    open fun pauseNetwork() {
+        bitcoinCore.pauseNetwork()
+    }
+
+    open val isNetworkPaused: Boolean
+        get() = bitcoinCore.isNetworkPaused
+
     open fun stop() {
         bitcoinCore.stop()
     }
@@ -67,8 +93,18 @@ abstract class AbstractKit {
         bitcoinCore.onEnterBackground()
     }
 
-    fun transactions(fromUid: String? = null, type: TransactionFilterType? = null, limit: Int? = null): Single<List<TransactionInfo>> {
-        return bitcoinCore.transactions(fromUid, type, limit)
+    fun transactions(
+        fromUid: String? = null,
+        type: TransactionFilterType? = null,
+        limit: Int? = null,
+        sinceTimestamp: Long? = null,
+        untilTimestamp: Long? = null
+    ): Single<List<TransactionInfo>> {
+        return bitcoinCore.transactions(fromUid, type, limit, sinceTimestamp, untilTimestamp)
+    }
+
+    fun oldestTransactionTimestamp(type: TransactionFilterType? = null): Maybe<Long> {
+        return bitcoinCore.oldestTransactionTimestamp(type)
     }
 
     fun getTransaction(hash: String): TransactionInfo? {
@@ -241,6 +277,10 @@ abstract class AbstractKit {
         return bitcoinCore.redeem(unspentOutput, address, memo, feeRate, sortType, rbfEnabled)
     }
 
+    suspend fun signMessage(address: String, message: String, format: MessageSignatureFormat): String {
+        return bitcoinCore.signMessage(address, message, format)
+    }
+
     fun receiveAddress(): String {
         return bitcoinCore.receiveAddress()
     }
@@ -315,6 +355,14 @@ abstract class AbstractKit {
 
     suspend fun broadcastRawTransaction(rawTransactionHex: String): RawTransactionBroadcastResult {
         return bitcoinCore.broadcastRawTransaction(rawTransactionHex)
+    }
+
+    fun transactionBroadcastInfo(transactionHash: String): TransactionBroadcastInfo {
+        return bitcoinCore.transactionBroadcastInfo(transactionHash)
+    }
+
+    suspend fun rebroadcastTransaction(transactionHash: String): RebroadcastResult {
+        return bitcoinCore.rebroadcastTransaction(transactionHash)
     }
 
     fun speedUpTransaction(

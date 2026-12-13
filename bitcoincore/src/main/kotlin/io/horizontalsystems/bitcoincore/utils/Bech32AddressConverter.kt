@@ -5,35 +5,48 @@ import io.horizontalsystems.bitcoincore.crypto.Bech32Cash
 import io.horizontalsystems.bitcoincore.crypto.Bech32Segwit
 import io.horizontalsystems.bitcoincore.exceptions.AddressFormatException
 import io.horizontalsystems.bitcoincore.models.*
+import io.horizontalsystems.bitcoincore.network.Network
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 import io.horizontalsystems.hdwalletkit.ECKey
 
 abstract class Bech32AddressConverter(var hrp: String) : IAddressConverter
 
-class SegwitAddressConverter(addressSegwitHrp: String) : Bech32AddressConverter(addressSegwitHrp) {
+class SegwitAddressConverter(
+    addressSegwitHrp: String,
+    private val acceptsBech32Taproot: Boolean = false
+) : Bech32AddressConverter(addressSegwitHrp) {
+
+    constructor(network: Network) : this(network.addressSegwitHrp, network.acceptsBech32Taproot)
+
     override fun convert(addressString: String): Address {
         val decoded = Bech32Segwit.decode(addressString)
         if (decoded.hrp != hrp) {
             throw AddressFormatException("Address HRP ${decoded.hrp} is not correct")
         }
         val data = decoded.data
-        val stringValue = Bech32Segwit.encode(hrp, decoded.encoding, data)
-        val program = Bech32Segwit.convertBits(data, 1, data.size - 1, 5, 8, false)
+        if (data.isEmpty()) throw AddressFormatException("Empty witness data")
 
-        return when (val version = data[0].toInt()) {
-            0 -> {
-                val type = when (program.size) {
-                    20 -> AddressType.PubKeyHash
-                    32 -> AddressType.ScriptHash
-                    else -> throw AddressFormatException("Unknown address type")
-                }
-                SegWitV0Address(stringValue, program, type)
-            }
-            1 -> {
-                TaprootAddress(stringValue, program, version)
-            }
-            else -> throw AddressFormatException("Unknown address type")
+        val version = data[0].toInt()
+        if (version !in 0..16) throw AddressFormatException("Invalid witness version $version")
+        // BIP-350: v0 is Bech32, v1+ is Bech32m
+        val expectedEncoding = if (version == 0) Encoding.BECH32 else Encoding.BECH32M
+        val legacyTaproot = acceptsBech32Taproot && version == 1 && decoded.encoding == Encoding.BECH32
+        if (decoded.encoding != expectedEncoding && !legacyTaproot) {
+            throw AddressFormatException("Invalid checksum variant for witness v$version")
         }
+
+        val program = Bech32Segwit.convertBits(data, 1, data.size - 1, 5, 8, false)
+        if (program.size !in 2..40) throw AddressFormatException("Invalid witness program length ${program.size}")
+
+        return witnessAddress(Bech32Segwit.encode(hrp, decoded.encoding, data), version, program)
+    }
+
+    private fun witnessAddress(stringValue: String, version: Int, program: ByteArray): Address = when {
+        version == 0 && program.size == 20 -> SegWitV0Address(stringValue, program, AddressType.PubKeyHash)
+        version == 0 && program.size == 32 -> SegWitV0Address(stringValue, program, AddressType.ScriptHash)
+        version == 1 && program.size == 32 -> TaprootAddress(stringValue, program, version)
+        version == 2 && program.size == 32 -> P2mrAddress(stringValue, program)
+        else -> throw AddressFormatException("Unknown address type")
     }
 
     override fun convert(lockingScriptPayload: ByteArray, scriptType: ScriptType): Address {
@@ -51,6 +64,11 @@ class SegwitAddressConverter(addressSegwitHrp: String) : Bech32AddressConverter(
             ScriptType.P2TR -> {
                 val addressString = Bech32Segwit.encode(hrp, Encoding.BECH32M, byteArrayOf(1.toByte()) + witnessScript)
                 TaprootAddress(addressString, lockingScriptPayload, 1)
+            }
+            ScriptType.P2MR -> {
+                if (lockingScriptPayload.size != 32) throw AddressFormatException("P2MR program must be 32 bytes")
+                val addressString = Bech32Segwit.encode(hrp, Encoding.BECH32M, byteArrayOf(2.toByte()) + witnessScript)
+                P2mrAddress(addressString, lockingScriptPayload)
             }
             else -> throw AddressFormatException("Unknown Address Type")
         }

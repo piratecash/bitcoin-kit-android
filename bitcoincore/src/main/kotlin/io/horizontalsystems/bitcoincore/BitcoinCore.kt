@@ -24,13 +24,17 @@ import io.horizontalsystems.bitcoincore.managers.IUnspentOutputSelector
 import io.horizontalsystems.bitcoincore.managers.RestoreKeyConverterChain
 import io.horizontalsystems.bitcoincore.managers.SyncManager
 import io.horizontalsystems.bitcoincore.managers.UnspentOutputSelectorChain
+import io.horizontalsystems.bitcoincore.messages.MessageSignatureFormat
+import io.horizontalsystems.bitcoincore.messages.MessageSigner
 import io.horizontalsystems.bitcoincore.models.Address
+import io.horizontalsystems.bitcoincore.models.requireSendable
 import io.horizontalsystems.bitcoincore.models.BalanceInfo
 import io.horizontalsystems.bitcoincore.models.BitcoinPaymentData
 import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
 import io.horizontalsystems.bitcoincore.models.BlockInfo
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastResult
+import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionFilterType
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
@@ -57,8 +61,11 @@ import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UnspentOutputInfo
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
 import io.horizontalsystems.bitcoincore.transactions.AddressExtractor
+import io.horizontalsystems.bitcoincore.transactions.RebroadcastResult
+import io.horizontalsystems.bitcoincore.transactions.TransactionBroadcastInfo
 import io.horizontalsystems.bitcoincore.transactions.TransactionCreator
 import io.horizontalsystems.bitcoincore.transactions.TransactionFeeCalculator
+import io.horizontalsystems.bitcoincore.transactions.TransactionSender
 import io.horizontalsystems.bitcoincore.transactions.TransactionSyncer
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 import io.horizontalsystems.bitcoincore.utils.AddressConverterChain
@@ -70,6 +77,7 @@ import io.horizontalsystems.hdwalletkit.HDWallet
 import io.horizontalsystems.hdwalletkit.HDWallet.Purpose
 import io.horizontalsystems.hdwalletkit.HDWalletAccount
 import io.horizontalsystems.hdwalletkit.HDWalletAccountWatch
+import io.reactivex.Maybe
 import io.reactivex.Single
 import java.util.Date
 import java.util.concurrent.Executor
@@ -112,7 +120,12 @@ class BitcoinCore(
     lateinit var unspentOutputSelector: UnspentOutputSelectorChain
     lateinit var watchedTransactionManager: WatchedTransactionManager
     lateinit var bloomFilterManager: BloomFilterManager
+    internal lateinit var messageSigner: MessageSigner
+    var transactionSender: TransactionSender? = null
     var isShared = false
+
+    @Volatile
+    private var networkPaused = false
 
     private val registeredPeerGroupListeners = java.util.concurrent.CopyOnWriteArrayList<PeerGroup.Listener>()
     private val registeredBloomFilterProviders = java.util.concurrent.CopyOnWriteArrayList<IBloomFilterProvider>()
@@ -180,6 +193,9 @@ class BitcoinCore(
     val watchAccount: Boolean
         get() = transactionCreator == null
 
+    val isNetworkPaused: Boolean
+        get() = networkPaused
+
     fun getUnspentOutputs(filters: UtxoFilters): List<UnspentOutputInfo> {
         return unspentOutputSelector.getAllSpendable(filters).map {
             UnspentOutputInfo.fromUnspentOutput(it)
@@ -194,12 +210,29 @@ class BitcoinCore(
     // API methods
     //
     fun start() {
+        networkPaused = false
+        addressExtractor.start()
+        transactionSender?.resumeNetwork()
         syncManager.start()
+    }
+
+    /**
+     * Stops every network activity but keeps the kit usable for local reads:
+     * unlike [stop] it does not unregister from the shared peer group.
+     * Resume with [start].
+     */
+    fun pauseNetwork() {
+        networkPaused = true
+        addressExtractor.stop()
+        // The sender runs its own retry timer, which syncManager.stop() does not reach.
+        transactionSender?.pauseNetwork()
+        syncManager.stop()
     }
 
     fun stop() {
         addressExtractor.stop()
-        dataProvider.clear()
+        // The sender runs its own retry timer, which syncManager.stop() does not reach; start() resumes it.
+        transactionSender?.pauseNetwork()
         syncManager.stop()
 
         // Snapshot the kit's listeners BEFORE detaching them so we still know
@@ -218,8 +251,13 @@ class BitcoinCore(
         closePeerScopedResources(peerScopedListeners)
     }
 
+    /**
+     * Final teardown. [dataProvider] is cleared only here: its balance subscription cannot be
+     * recreated, so clearing it in [stop] would leave the balance frozen after a restart.
+     */
     fun dispose() {
         stop()
+        dataProvider.clear()
     }
 
     @Synchronized
@@ -248,12 +286,25 @@ class BitcoinCore(
         connectionManager.onEnterBackground()
     }
 
-    fun transactions(fromUid: String? = null, type: TransactionFilterType? = null, limit: Int? = null): Single<List<TransactionInfo>> {
-        return dataProvider.transactions(fromUid, type, limit)
+    fun transactions(
+        fromUid: String? = null,
+        type: TransactionFilterType? = null,
+        limit: Int? = null,
+        sinceTimestamp: Long? = null,
+        untilTimestamp: Long? = null
+    ): Single<List<TransactionInfo>> {
+        return dataProvider.transactions(fromUid, type, limit, sinceTimestamp, untilTimestamp)
             .doOnSuccess { updateInputAddressesIfNeed(it) }
     }
 
+    fun oldestTransactionTimestamp(type: TransactionFilterType?): Maybe<Long> {
+        return dataProvider.oldestTransactionTimestamp(type)
+    }
+
     private fun updateInputAddressesIfNeed(transactions: List<TransactionInfo>) {
+        // AddressExtractor raises its own scope, so a paused kit would still reach the API from here.
+        if (networkPaused) return
+
         addressExtractor.requestInputsByHash(transactions.map { it.transactionHash.hexToByteArray().reversedArray() })
     }
 
@@ -381,6 +432,10 @@ class BitcoinCore(
         return transactionCreator?.signRawTransaction(rawTransaction, unspentOutputs) ?: throw CoreError.ReadOnlyCore
     }
 
+    suspend fun signMessage(address: String, message: String, format: MessageSignatureFormat): String {
+        return messageSigner.sign(address, message, format)
+    }
+
     fun serializeTransaction(transaction: FullTransaction, withWitness: Boolean = true): ByteArray {
         return transactionCreator?.serialize(transaction, withWitness) ?: throw CoreError.ReadOnlyCore
     }
@@ -401,17 +456,59 @@ class BitcoinCore(
         return transactionCreator?.broadcastRawTransaction(rawTransactionHex) ?: throw CoreError.ReadOnlyCore
     }
 
-    fun transactionOutput(value: Long, address: String): TransactionOutput {
-        val converted = addressConverter.convert(address)
-        return TransactionOutput(
-            value = value,
-            index = 0,
-            script = converted.lockingScript,
-            type = converted.scriptType,
-            address = converted.stringValue,
-            lockingScriptPayload = converted.lockingScriptPayload,
+    fun transactionBroadcastInfo(transactionHash: String): TransactionBroadcastInfo {
+        val transaction = storedTransaction(transactionHash)
+        val stage = transaction.broadcastStage()
+        val ownPending = transaction?.takeIf { stage == TransactionBroadcastInfo.Stage.Pending && it.isOwnOutgoing }
+
+        return TransactionBroadcastInfo(
+            stage = stage,
+            hasBroadcastRecord = ownPending?.let { transactionSender?.hasBroadcastRecord(it.hash) },
+            connectedPeers = peerManager.connected().size,
+            readyPeers = peerManager.readyPears().size,
+            minPeers = transactionSender?.minConnectedPeerSize,
         )
     }
+
+    suspend fun rebroadcastTransaction(transactionHash: String): RebroadcastResult {
+        val sender = transactionSender ?: return RebroadcastResult.NotPending
+        val transaction = storedTransaction(transactionHash)
+
+        return when (transaction.broadcastStage()) {
+            TransactionBroadcastInfo.Stage.InNetwork,
+            TransactionBroadcastInfo.Stage.Confirmed -> RebroadcastResult.InNetwork
+
+            // A replaced (speed-up/cancel) original must not compete with its replacement again.
+            TransactionBroadcastInfo.Stage.Pending -> transaction?.takeIf { it.isOwnOutgoing && it.conflictingTxHash == null }
+                ?.let { sender.rebroadcastTransaction(it.hash) }
+                ?: RebroadcastResult.NotPending
+
+            TransactionBroadcastInfo.Stage.NotFound,
+            TransactionBroadcastInfo.Stage.Invalid -> RebroadcastResult.NotPending
+        }
+    }
+
+    // Accepts only the 64-hex reversed hash the kit exposes; anything else is not found.
+    private fun storedTransaction(transactionHash: String): Transaction? {
+        if (!Regex("[0-9a-fA-F]{64}").matches(transactionHash)) return null
+
+        val hash = transactionHash.hexToByteArray().reversedArray()
+        return storage.getTransaction(hash) ?: storage.getInvalidTransaction(hash)
+    }
+
+    private fun Transaction?.broadcastStage(): TransactionBroadcastInfo.Stage = when {
+        this == null -> TransactionBroadcastInfo.Stage.NotFound
+        status == Transaction.Status.INVALID -> TransactionBroadcastInfo.Stage.Invalid
+        blockHash != null -> TransactionBroadcastInfo.Stage.Confirmed
+        status == Transaction.Status.NEW -> TransactionBroadcastInfo.Stage.Pending
+        else -> TransactionBroadcastInfo.Stage.InNetwork
+    }
+
+    private val Transaction.isOwnOutgoing: Boolean
+        get() = isMine && isOutgoing
+
+    fun transactionOutput(value: Long, address: String): TransactionOutput =
+        TransactionOutput(value = value, index = 0, address = addressConverter.convert(address))
 
     fun receiveAddress(): String {
         return addressConverter.convert(publicKeyManager.receivePublicKey(), purpose.scriptType).stringValue
@@ -443,7 +540,7 @@ class BitcoinCore(
     }
 
     fun validateAddress(address: String, pluginData: Map<Byte, IPluginData> = mapOf()) {
-        pluginManager.validateAddress(addressConverter.convert(address), pluginData)
+        pluginManager.validateAddress(addressConverter.convert(address).requireSendable(), pluginData)
     }
 
     fun parsePaymentAddress(paymentAddress: String): BitcoinPaymentData {
