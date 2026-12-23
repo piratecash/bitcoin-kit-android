@@ -92,7 +92,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-26
           - target: windows-x64
             runner: windows-2025
     runs-on: ${{ matrix.runner }}

@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-26
           - target: linux-x64
             runner: ubuntu-22.04
           # Cross-built with MinGW: MSVC has no pthreads, which bls-signatures requires.
