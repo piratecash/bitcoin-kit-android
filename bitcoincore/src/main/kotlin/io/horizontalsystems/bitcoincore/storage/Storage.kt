@@ -410,6 +410,20 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
 
     }
 
+    override fun updateInputAddresses(inputs: List<TransactionInput>) {
+        store.inTransaction {
+            inputs.forEach {
+                store.input.updateAddress(
+                    address = it.address,
+                    prevOutputTxHash = it.previousOutputTxHash,
+                    prevOutputIndex = it.previousOutputIndex,
+                    sequence = it.sequence,
+                    transactionHash = it.transactionHash
+                )
+            }
+        }
+    }
+
     override fun getBlockTransactions(block: Block): List<Transaction> {
         return store.transaction.getBlockTransactions(block.headerHash)
     }

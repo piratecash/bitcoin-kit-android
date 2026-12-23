@@ -12,6 +12,22 @@ interface TransactionInputDao {
     @Update(onConflict = OnConflictStrategy.REPLACE)
     fun update(input: TransactionInput)
 
+    /** Bound to the owner: a replacement takes over the input rows of the transaction it conflicts with. */
+    @Query(
+        """
+        UPDATE TransactionInput SET address = :address
+        WHERE previousOutputTxHash = :prevOutputTxHash AND previousOutputIndex = :prevOutputIndex
+            AND sequence = :sequence AND transactionHash = :transactionHash
+        """
+    )
+    fun updateAddress(
+        address: String?,
+        prevOutputTxHash: ByteArray,
+        prevOutputIndex: Long,
+        sequence: Long,
+        transactionHash: ByteArray
+    )
+
     @Delete
     fun delete(input: TransactionInput)
 

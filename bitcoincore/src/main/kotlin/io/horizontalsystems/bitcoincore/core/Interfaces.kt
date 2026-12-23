@@ -127,6 +127,7 @@ interface IStorage {
     fun updateTransaction(transaction: Transaction)
     fun moveConflicts(loser: ByteArray, winner: ByteArray)
     fun updateTransaction(transaction: FullTransaction)
+    fun updateInputAddresses(inputs: List<TransactionInput>)
     fun getBlockTransactions(block: Block): List<Transaction>
     fun getNewTransactions(): List<FullTransaction>
     fun getNewTransaction(hash: ByteArray): Transaction?
