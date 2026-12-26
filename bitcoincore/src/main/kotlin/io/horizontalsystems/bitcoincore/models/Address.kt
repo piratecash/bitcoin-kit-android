@@ -1,5 +1,8 @@
 package io.horizontalsystems.bitcoincore.models
 
+import io.horizontalsystems.bitcoincore.exceptions.UnsupportedAddressTypeException
+import io.horizontalsystems.bitcoincore.transactions.scripts.OP_16
+import io.horizontalsystems.bitcoincore.transactions.scripts.OP_2
 import io.horizontalsystems.bitcoincore.transactions.scripts.OpCodes
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 
@@ -60,6 +63,28 @@ class TaprootAddress(
 
     override val lockingScript: ByteArray
         get() = OpCodes.push(version) + OpCodes.push(lockingScriptPayload)
+}
+
+class P2mrAddress(
+    override val stringValue: String,
+    override val lockingScriptPayload: ByteArray
+) : Address {
+
+    override val scriptType: ScriptType = ScriptType.P2MR
+
+    override val lockingScript: ByteArray
+        get() = OpCodes.scriptWPKH(lockingScriptPayload, versionByte = 2)
+}
+
+/** Checks the locking script, not the type label: no output may pay to witness v2..16 (P2MR and later) yet. */
+fun Address.requireSendable(): Address = also { requireSendableScript(it.lockingScript) }
+
+internal fun requireSendableScript(script: ByteArray): ByteArray {
+    val isWitnessV2Plus = script.size in 4..42 &&
+        (script[0].toInt() and 0xff) in OP_2..OP_16 &&
+        script[1].toInt() == script.size - 2
+    if (isWitnessV2Plus) throw UnsupportedAddressTypeException()
+    return script
 }
 
 class CashAddress(

@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore.apisync.blockchair
 
+import co.touchlab.kermit.Logger
 import com.eclipsesource.json.Json
 import com.eclipsesource.json.JsonObject
 import com.eclipsesource.json.JsonValue
@@ -9,18 +10,21 @@ import io.horizontalsystems.bitcoincore.apisync.model.TransactionItem
 import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
 import io.horizontalsystems.bitcoincore.managers.ApiManager
 import io.horizontalsystems.bitcoincore.managers.ApiManagerException
+import io.horizontalsystems.bitcoincore.network.NetworkErrorListenerHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import timber.log.Timber
 import java.text.ParseException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+private val log = Logger.withTag("BlockchairApi")
+
 class BlockchairApi(
     private val chainId: String,
+    private val networkErrorListener: NetworkErrorListenerHolder? = null,
+    private val apiManager: ApiManager = ApiManager(DEFAULT_HOST, networkErrorListener),
 ): Api {
-    private val apiManager = ApiManager("https://api.blocksdecoded.com/v1/blockchair")
     private val limit = 10000
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
@@ -32,7 +36,7 @@ class BlockchairApi(
     override fun transactions(addresses: List<String>, stopHeight: Int?): List<TransactionItem> {
         val transactionItemsMap = mutableMapOf<String, TransactionItem>()
 
-        for (chunk in addresses.chunked(100)) {
+        for (chunk in addresses.chunkedForRequest()) {
             val (addressItems, transactions) = fetchTransactions(chunk, stopHeight)
 
             for (transaction in transactions) {
@@ -46,7 +50,8 @@ class BlockchairApi(
                     transactionItem = TransactionItem(
                         blockHash = "",
                         blockHeight = blockHeight,
-                        addressItems = mutableListOf()
+                        addressItems = mutableListOf(),
+                        txHash = transaction.hash
                     )
                     transactionItemsMap[transaction.hash] = transactionItem
                 }
@@ -91,7 +96,7 @@ class BlockchairApi(
     }
 
     override fun broadcastTransaction(rawTransactionHex: String): JsonValue {
-        val apiManager = ApiManager("https://api.blockchair.com")
+        val apiManager = ApiManager("https://api.blockchair.com", networkErrorListener)
         val url = "$chainId/push/transaction"
 
         val body = JsonObject().apply {
@@ -103,54 +108,53 @@ class BlockchairApi(
 
     private fun fetchTransactions(
         addresses: List<String>,
-        stopHeight: Int? = null,
-        receivedAddressItems: List<AddressItem> = emptyList(),
-        receivedTransactionItems: List<Transaction> = emptyList()
+        stopHeight: Int?
     ): Pair<List<AddressItem>, List<Transaction>> {
-        try {
-            val params = "?transaction_details=true&limit=$limit&offset=${receivedTransactionItems.size}"
-            val url = "$chainId/dashboards/addresses/${addresses.joinToString(separator = ",")}"
-            val response = apiManager.doOkHttpGet(url + params).asObject()
-            val data = response.get("data").asObject()
+        val addressItems = mutableListOf<AddressItem>()
+        val transactions = mutableListOf<Transaction>()
+        var offset = 0
 
-            val addressItems = data.get("addresses").asObject().map {
-                val address = it.name
-                val script = it.value.asObject().getString("script_hex", "")
-                AddressItem(script, address)
+        do {
+            val data = fetchAddressesPage(addresses, offset) ?: break
+            val page = data.get("transactions").asArray().map { it.asObject().toTransaction() }
+
+            addressItems += data.get("addresses").asObject().map {
+                AddressItem(script = it.value.asObject().getString("script_hex", ""), address = it.name)
             }
+            transactions += page.filter { it.blockId == null || stopHeight == null || it.blockId > stopHeight }
+            offset += page.size
 
-            val transactionItems = data.get("transactions").asArray().map {
-                val txObject = it.asObject()
-                Transaction(
-                    hash = txObject["hash"].asString(),
-                    blockId = txObject["block_id"]?.asInt(),
-                    balanceChange = txObject["balance_change"].asLong(),
-                    address = txObject["address"].asString()
-                )
-            }
+            // The newest rows come first.
+            val stopHeightReached = stopHeight != null && page.any { it.blockId in 1..stopHeight }
+        } while (page.size == limit && !stopHeightReached)
 
-            val filteredTransactionItems = transactionItems.filter { it.blockId == null || stopHeight == null || it.blockId > stopHeight }
-            val addressesMerged = receivedAddressItems + addressItems
-            val transactionsMerged = receivedTransactionItems + filteredTransactionItems
-
-            return if (filteredTransactionItems.size < limit) {
-                Pair(addressesMerged, transactionsMerged)
-            } else {
-                fetchTransactions(
-                    addresses = addresses,
-                    stopHeight = stopHeight,
-                    receivedAddressItems = addressesMerged,
-                    receivedTransactionItems = transactionsMerged
-                )
-            }
-        } catch (http404Exception: ApiManagerException.Http404Exception) {
-            Timber.d("Blockchair API: 404 for addresses ${addresses.joinToString(", ")}")
-            return Pair(emptyList(), emptyList())
-        } catch (http500Exception: ApiManagerException.Http500Exception) {
-            Timber.e("Blockchair API: Server error ${http500Exception.responseCode} for addresses ${addresses.joinToString(", ")} - ${http500Exception.message}")
-            return Pair(emptyList(), emptyList())
-        }
+        return Pair(addressItems, transactions)
     }
+
+    private fun fetchAddressesPage(addresses: List<String>, offset: Int): JsonObject? =
+        try {
+            apiManager.doOkHttpGet(addressesUrl(addresses) + transactionsParams(offset)).asObject().get("data").asObject()
+        } catch (error: ApiManagerException.Http404Exception) {
+            if (!isAddressesNotFound(error.body)) throw error
+
+            log.d { "Blockchair API: 404 for addresses ${addresses.joinToString(", ")}" }
+            null
+        }
+
+    /** Any other 404 comes from a broken route and says nothing about the history. */
+    private fun isAddressesNotFound(body: String?): Boolean =
+        try {
+            Json.parse(body).asObject().get("context").asObject().getInt("code", 0) == 404
+        } catch (_: RuntimeException) {
+            false
+        }
+
+    private fun JsonObject.toTransaction() = Transaction(
+        hash = get("hash").asString(),
+        blockId = get("block_id")?.asInt(),
+        balanceChange = get("balance_change").asLong(),
+        address = get("address").asString()
+    )
 
     private suspend fun fetchTransactionsByHashes(hashes: List<String>): List<FullApiTransaction> =
         withContext(Dispatchers.IO) {
@@ -172,27 +176,52 @@ class BlockchairApi(
     }
 
     private fun fetchBlockHashes(heights: List<Int>): Map<Int, String> {
-        try {
-            val params = "?limit=0"
-            val url = "$chainId/dashboards/blocks/${heights.joinToString(separator = ",")}"
-            val response = apiManager.doOkHttpGet(url + params).asObject()
+        val params = "?limit=0"
+        val url = "$chainId/dashboards/blocks/${heights.joinToString(separator = ",")}"
+        val response = apiManager.doOkHttpGet(url + params).asObject()
 
-            val map = mutableMapOf<Int, String>()
-            val data = response.get("data").asObject()
-            data.forEach { blockElement ->
-                val block = blockElement.value.asObject()["block"].asObject()
-                val blockHeight = block["id"].asInt()
-                val blockHash = block["hash"].asString()
-                map[blockHeight] = blockHash
-            }
-            return map
-        } catch (http404Exception: ApiManagerException.Http404Exception) {
-            Timber.d("Blockchair API: 404 for block heights ${heights.joinToString(", ")}")
-            return emptyMap()
-        } catch (http500Exception: ApiManagerException.Http500Exception) {
-            Timber.e("Blockchair API: Server error ${http500Exception.responseCode} for block heights ${heights.joinToString(", ")} - ${http500Exception.message}")
-            return emptyMap()
+        val map = mutableMapOf<Int, String>()
+        val data = response.get("data").asObject()
+        data.forEach { blockElement ->
+            val block = blockElement.value.asObject()["block"].asObject()
+            val blockHeight = block["id"].asInt()
+            val blockHash = block["hash"].asString()
+            map[blockHeight] = blockHash
         }
+        return map
+    }
+
+    private fun addressesUrl(addresses: List<String>) =
+        "$chainId/dashboards/addresses/${addresses.joinToString(separator = ",")}"
+
+    private fun transactionsParams(offset: Int) =
+        "?transaction_details=true&limit=$limit&offset=$offset"
+
+    // An oversized HTTP/2 header is answered with GOAWAY, which drops the connection shared by every
+    // coin, so a batch is bounded by request-target length and not by address count alone. The widest
+    // offset is reserved because fetchTransactions re-requests the same chunk as it pages.
+    private fun List<String>.chunkedForRequest(): List<List<String>> {
+        val maxAddressesLength = MAX_REQUEST_TARGET_LENGTH -
+            HOST_BASE_PATH_RESERVE -
+            addressesUrl(emptyList()).length -
+            transactionsParams(Int.MAX_VALUE).length
+
+        val chunks = mutableListOf<MutableList<String>>()
+        var length = 0
+
+        for (address in this) {
+            val chunk = chunks.lastOrNull()
+            val grown = length + address.length + 1 // the comma separator
+            if (chunk == null || chunk.size == MAX_ADDRESSES_PER_REQUEST || grown > maxAddressesLength) {
+                chunks += mutableListOf(address)
+                length = address.length
+            } else {
+                chunk += address
+                length = grown
+            }
+        }
+
+        return chunks
     }
 
     private data class Transaction(
@@ -202,4 +231,14 @@ class BlockchairApi(
         val address: String
     )
 
+    private companion object {
+        const val DEFAULT_HOST = "https://api.blocksdecoded.com/v1/blockchair"
+        const val MAX_ADDRESSES_PER_REQUEST = 100
+
+        // Measured against the production host: a 5255 B target is served, 5444 B is refused.
+        const val MAX_REQUEST_TARGET_LENGTH = 4000
+
+        // ApiManager prepends the host's own base path, which is not visible from here.
+        const val HOST_BASE_PATH_RESERVE = 128
+    }
 }

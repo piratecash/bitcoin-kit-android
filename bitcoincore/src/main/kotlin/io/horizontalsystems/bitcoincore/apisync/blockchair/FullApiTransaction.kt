@@ -56,7 +56,8 @@ data class ApiInput(
     @SerialName("script_hex")
     val scriptHex: String,
     val value: Long,
-    val type: String? = null
+    val type: String? = null,
+    val index: Long? = null
 )
 
 internal val ApiInput.walletRecipient: String?

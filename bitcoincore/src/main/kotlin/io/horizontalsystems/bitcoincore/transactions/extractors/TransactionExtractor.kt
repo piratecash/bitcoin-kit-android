@@ -3,6 +3,7 @@ package io.horizontalsystems.bitcoincore.transactions.extractors
 import io.horizontalsystems.bitcoincore.core.IStorage
 import io.horizontalsystems.bitcoincore.core.PluginManager
 import io.horizontalsystems.bitcoincore.models.PublicKey
+import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
 import io.horizontalsystems.bitcoincore.storage.FullTransaction
 import io.horizontalsystems.bitcoincore.transactions.AddressExtractor
@@ -30,6 +31,44 @@ class TransactionExtractor(
     private val metadataExtractor: TransactionMetadataExtractor,
     private val addressExtractor: AddressExtractor
 ) {
+
+    /** Brings a stored transaction up to date with the keys and the parents that appeared after it. */
+    fun recalculate(transaction: FullTransaction) {
+        extractOutputs(transaction)
+        recalculateSpending(transaction)
+    }
+
+    /** Never reads an address from the script: that could replace the one the API has corrected. */
+    fun recalculateSpending(transaction: FullTransaction) {
+        keepAmountsIfIncomplete(transaction) { metadataExtractor.extract(transaction) }
+        transaction.inputs.forEach(::fillFromStoredParent)
+    }
+
+    /**
+     * An input row belongs to one transaction at a time, so a stored copy may lack some of its inputs.
+     * The amounts saved from the complete one stay then.
+     */
+    private inline fun keepAmountsIfIncomplete(transaction: FullTransaction, calculate: () -> Unit) {
+        val metadata = transaction.metadata
+        val (amount, type, fee) = Triple(metadata.amount, metadata.type, metadata.fee)
+        calculate()
+
+        if (!storage.isComplete(transaction)) {
+            metadata.amount = amount
+            metadata.type = type
+            metadata.fee = fee
+        }
+    }
+
+    private fun fillFromStoredParent(input: TransactionInput): Boolean {
+        val previousOutput = storage.getPreviousOutput(input) ?: return false
+
+        if (!previousOutput.address.isNullOrEmpty()) {
+            input.address = previousOutput.address
+        }
+        input.lockingScriptPayload = previousOutput.lockingScriptPayload
+        return true
+    }
 
     fun extractOutputs(transaction: FullTransaction) {
         var nullDataOutput: TransactionOutput? = null
@@ -80,12 +119,7 @@ class TransactionExtractor(
 
     fun extractInputs(transaction: FullTransaction) {
         for (input in transaction.inputs) {
-            val previousOutput = storage.getPreviousOutput(input)
-            if (previousOutput != null) {
-                input.address = previousOutput.address
-                input.lockingScriptPayload = previousOutput.lockingScriptPayload
-                continue
-            }
+            if (fillFromStoredParent(input)) continue
 
             val payload: ByteArray
             val scriptType: ScriptType
@@ -255,6 +289,8 @@ class TransactionExtractor(
 
         return null
     }
+
+    fun extractStored(transaction: FullTransaction) = keepAmountsIfIncomplete(transaction) { extract(transaction) }
 
     fun extract(transaction: FullTransaction) {
         extractOutputs(transaction)

@@ -1,8 +1,10 @@
 package io.horizontalsystems.bitcoincore.network.peer
 
+import co.touchlab.kermit.Logger
 import io.horizontalsystems.bitcoincore.core.IConnectionManager
 import io.horizontalsystems.bitcoincore.core.IPeerAddressManager
 import io.horizontalsystems.bitcoincore.core.IPeerAddressManagerListener
+import io.horizontalsystems.bitcoincore.core.IPeerAddressSource
 import io.horizontalsystems.bitcoincore.network.Network
 import io.horizontalsystems.bitcoincore.network.messages.AddrMessage
 import io.horizontalsystems.bitcoincore.network.messages.IMessage
@@ -11,13 +13,21 @@ import io.horizontalsystems.bitcoincore.network.messages.NetworkMessageParser
 import io.horizontalsystems.bitcoincore.network.messages.NetworkMessageSerializer
 import io.horizontalsystems.bitcoincore.network.messages.RejectMessage
 import io.horizontalsystems.bitcoincore.network.peer.task.PeerTask
-import timber.log.Timber
+import io.horizontalsystems.bitcoincore.network.transport.TransportException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
 
 open class PeerGroup(
     private val hostManager: IPeerAddressManager,
@@ -30,6 +40,7 @@ open class PeerGroup(
     private val localDownloadedBestBlockHeight: Int,
     private val handleAddrMessage: Boolean
 ) : Peer.Listener, IPeerAddressManagerListener {
+    private val log = Logger.withTag(network.logTag)
 
     interface Listener {
         fun onStart() = Unit
@@ -46,6 +57,15 @@ open class PeerGroup(
     private val peerTaskHandlers = CopyOnWriteArrayList<IPeerTaskHandler>()
     private val getAddrRequestedHosts = ConcurrentHashMap.newKeySet<String>()
     private val acceptedPeerHosts = ConcurrentHashMap.newKeySet<String>()
+
+    // Hosts whose BIP324 handshake failed, so the next attempt goes straight to v1 without paying
+    // an extra round trip. In memory only, by design: a peer upgrading its node should be retried
+    // over v2 after a restart rather than being remembered as v1-only forever.
+    private val v1OnlyHosts = ConcurrentHashMap.newKeySet<String>()
+
+    // Bumped by stop(). A handshake still unwinding from a previous lifecycle must not repopulate
+    // v1OnlyHosts after it was cleared, nor be mistaken for a live peer failure.
+    private val generation = AtomicInteger(0)
 
     fun addInventoryItemsHandler(handler: IInventoryItemsHandler) {
         inventoryItemsHandlers.add(handler)
@@ -85,7 +105,16 @@ open class PeerGroup(
     private var lastLogTime = 0L
     private val logIntervalMs = 60_000L
     private var lastPeerAddressRefreshTime = 0L
-    private val peerAddressRefreshIntervalMs = 60_000L
+    internal var peerAddressRefreshIntervalMs = 60_000L
+
+    // Without peers no disconnect or address event is left to start the next attempt.
+    private var pendingReconnect: Future<*>? = null
+
+    /** Asked for addresses wherever the group refreshes them; for networks whose addresses the app supplies. */
+    @Volatile
+    var peerAddressSource: IPeerAddressSource? = null
+    private val sourceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var sourceLookup: Job? = null
 
     @Synchronized
     open fun start() {
@@ -103,15 +132,23 @@ open class PeerGroup(
         running = true
         peerCountConnected = 0
         peerGroupListeners.forEach { it.onStart() }
+        // Not through the refresh throttle: its timestamp survives stop(), and a restart follows a network change.
+        if (connectionManager.isConnected) askPeerAddressSource()
         connectPeersIfRequired()
     }
 
     @Synchronized
     open fun stop() {
         running = false
+        generation.incrementAndGet()
+        pendingReconnect?.cancel(true)
+        pendingReconnect = null
+        // The reference is kept: a lookup blocked in I/O outlives the cancel and must not get a twin after a restart.
+        sourceLookup?.cancel()
         peerManager.disconnectAll()
         getAddrRequestedHosts.clear()
         acceptedPeerHosts.clear()
+        v1OnlyHosts.clear()
         peerGroupListeners.forEach { it.onStop() }
         // Release the per-PeerGroup thread pools. Without this, a fresh PeerGroup
         // is created on every restart while the previous one keeps its peer-worker
@@ -167,14 +204,37 @@ open class PeerGroup(
         getAddrRequestedHosts.remove(peer.host)
         val acceptedPeer = acceptedPeerHosts.remove(peer.host)
 
+        // A peer from a previous lifecycle only gets the non-destructive call that releases its
+        // in-memory used-IP entry. Anything else risks markFailed deleting a still-good address
+        // because of an exception caused by our own shutdown.
+        if (peer.generation != generation.get()) {
+            log.i { "Peer ${peer.host} from a stale generation disconnected." }
+            hostManager.markSuccess(peer.host)
+            peerGroupListeners.forEach { it.onPeerDisconnect(peer, e) }
+            connectPeersIfRequired()
+            return
+        }
+
+        if (e is TransportException.HandshakeFailed) {
+            // Deliberately NOT markFailed: the address is fine, only v2 is unavailable there. Most
+            // nodes on these networks still predate BIP324, and deleting them would burn the few
+            // DNS seeds PirateCash and Cosanta have.
+            log.i { "Peer ${peer.host} does not speak v2, falling back to v1." }
+            v1OnlyHosts.add(peer.host)
+            hostManager.markSuccess(peer.host)
+            peerGroupListeners.forEach { it.onPeerDisconnect(peer, e) }
+            connectPeersIfRequired()
+            return
+        }
+
         when (e) {
             null -> {
-                Timber.tag(network.logTag).i("Peer ${peer.host} disconnected.")
+                log.i { "Peer ${peer.host} disconnected." }
                 hostManager.markSuccess(peer.host)
             }
 
             is PeerTimer.Error.Timeout -> {
-                Timber.tag(network.logTag).w("Peer ${peer.host} disconnected. Warning: ${e.javaClass.simpleName}, ${e.message}.")
+                log.w { "Peer ${peer.host} disconnected. Warning: ${e.javaClass.simpleName}, ${e.message}." }
                 if (acceptedPeer) {
                     hostManager.markSuccess(peer.host)
                 } else {
@@ -183,7 +243,7 @@ open class PeerGroup(
             }
 
             else -> {
-                Timber.tag(network.logTag).w("Peer ${peer.host} disconnected. Error: ${e.javaClass.simpleName}, ${e.message}.")
+                log.w { "Peer ${peer.host} disconnected. Error: ${e.javaClass.simpleName}, ${e.message}." }
                 hostManager.markFailed(peer.host)
             }
         }
@@ -230,12 +290,9 @@ open class PeerGroup(
     }
 
     private fun logPeersStatusThrottled() {
-        if(Timber.treeCount == 0) {
-            return
-        }
         val currentTime = System.currentTimeMillis()
         if (currentTime - lastLogTime >= logIntervalMs) {
-            Timber.tag(network.logTag).d("Peers status: ${peerManager.peersCount} connected, ${peerManager.readyPears().size} ready, isSynced: ${peerManager.hasSyncedPeer()}")
+            log.d { "Peers status: ${peerManager.peersCount} connected, ${peerManager.readyPears().size} ready, isSynced: ${peerManager.hasSyncedPeer()}" }
             lastLogTime = currentTime
         }
     }
@@ -276,13 +333,18 @@ open class PeerGroup(
 
     @Synchronized
     private fun connectPeersIfRequired() {
-        if (!running || !connectionManager.isConnected) {
-            return
-        }
+        if (!running) return
+        // Armed even offline: the group is not always restarted when connectivity returns.
+        if (peerManager.peersCount == 0) scheduleReconnect()
+        if (!connectionManager.isConnected) return
 
         for (i in peerManager.peersCount until peerCountToHold) {
             val ip = hostManager.getIp() ?: break
-            val peer = Peer(ip, network, this, networkMessageParser, networkMessageSerializer, executorService)
+            val useV2 = network.supportsV2Transport && !v1OnlyHosts.contains(ip)
+            val peer = Peer(
+                ip, network, this, networkMessageParser, networkMessageSerializer, executorService,
+                useV2 = useV2, generation = generation.get(), now = System::currentTimeMillis,
+            )
             peerCountConnected += 1
             peerGroupListeners.forEach { it.onPeerCreate(peer) }
             peerManager.add(peer)
@@ -293,6 +355,33 @@ open class PeerGroup(
             requestMorePeerAddressesIfNeeded()
         }
         refreshPeerAddressesIfNeeded()
+    }
+
+    private fun scheduleReconnect() {
+        if (pendingReconnect != null) return
+        val lifecycle = generation.get()
+        pendingReconnect = executorService.submit {
+            try {
+                Thread.sleep(peerAddressRefreshIntervalMs)
+            } catch (e: InterruptedException) {
+                return@submit
+            }
+            onReconnectTimer(lifecycle)
+        }
+    }
+
+    @Synchronized
+    private fun onReconnectTimer(lifecycle: Int) {
+        if (lifecycle != generation.get()) return
+        pendingReconnect = null
+        if (peerManager.peersCount > 0) return
+
+        if (connectionManager.isConnected) {
+            lastPeerAddressRefreshTime = System.currentTimeMillis()
+            hostManager.forgetCheckedSeeds()
+            refreshAddresses()
+        }
+        connectPeersIfRequired()
     }
 
     private fun requestMorePeerAddressesIfNeeded() {
@@ -311,7 +400,29 @@ open class PeerGroup(
         if (now - lastPeerAddressRefreshTime < peerAddressRefreshIntervalMs) return
 
         lastPeerAddressRefreshTime = now
+        refreshAddresses()
+    }
+
+    private fun refreshAddresses() {
         hostManager.refreshPeerAddresses()
+        askPeerAddressSource()
+    }
+
+    private fun askPeerAddressSource() {
+        val source = peerAddressSource ?: return
+        if (sourceLookup?.isCompleted == false) return
+        val lifecycle = generation.get()
+        sourceLookup = sourceScope.launch {
+            try {
+                val ips = source.peerAddresses()
+                log.i { "Peer address source gave ${ips.size} addresses" }
+                if (ips.isNotEmpty() && lifecycle == generation.get()) addPeers(ips)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.w(e) { "Peer address source failed" }
+            }
+        }
     }
 
     //

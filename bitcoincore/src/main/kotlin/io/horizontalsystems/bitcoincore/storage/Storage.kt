@@ -1,7 +1,7 @@
 package io.horizontalsystems.bitcoincore.storage
 
+import androidx.room.RoomRawQuery
 import androidx.room.concurrent.AtomicInt
-import androidx.sqlite.db.SimpleSQLiteQuery
 import io.horizontalsystems.bitcoincore.core.IStorage
 import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
 import io.horizontalsystems.bitcoincore.extensions.toHexString
@@ -21,6 +21,7 @@ import io.horizontalsystems.bitcoincore.models.TransactionMetadata
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
+import io.horizontalsystems.bitcoincore.utils.HashUtils
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -57,7 +58,14 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         get() = store.blockchainState.getState()?.initialRestored
 
     override fun setInitialRestored(isRestored: Boolean) {
-        store.blockchainState.insert(BlockchainState(initialRestored = isRestored))
+        store.blockchainState.insert(BlockchainState(isRestored, pendingStopHeight))
+    }
+
+    override val pendingStopHeight: Int?
+        get() = store.blockchainState.getState()?.pendingStopHeight
+
+    override fun savePendingStopHeight(height: Int) {
+        store.blockchainState.savePendingStopHeight(height)
     }
 
     // PeerAddress
@@ -223,18 +231,20 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
     }
 
     override fun deleteBlocks(blocks: List<Block>) {
-        blocks.forEach { block ->
-            val transactions = store.transaction.getBlockTransactions(block.headerHash)
+        store.inTransaction {
+            blocks.forEach { block ->
+                val transactions = store.transaction.getBlockTransactions(block.headerHash)
 
-            transactions.forEach {
-                store.input.deleteAll(getTransactionInputs(it))
-                store.output.deleteAll(getTransactionOutputs(it))
+                transactions.forEach {
+                    store.input.deleteAll(getTransactionInputs(it))
+                    store.output.deleteAll(getTransactionOutputs(it))
+                }
+
+                store.transaction.deleteAll(transactions)
             }
 
-            store.transaction.deleteAll(transactions)
+            store.block.deleteAll(blocks)
         }
-
-        store.block.deleteAll(blocks)
     }
 
     override fun deleteBlocksWithoutTransactions(toHeight: Int) {
@@ -279,25 +289,14 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         }
     }
 
-    override fun getFullTransactionInfo(fromTransaction: Transaction?, type: TransactionFilterType?, limit: Int?): List<FullTransactionInfo> {
-        var query = "SELECT transactions.*, Block.*" +
-                " FROM (SELECT * FROM `Transaction` UNION ALL SELECT * FROM InvalidTransaction) as transactions" +
-                " LEFT JOIN Block ON transactions.blockHash = Block.headerHash" +
-                " LEFT JOIN TransactionMetadata ON transactions.hash = TransactionMetadata.transactionHash"
-
-        val whereConditions = mutableListOf<String>()
-        if (fromTransaction != null) {
-            whereConditions.add("(transactions.timestamp < ${fromTransaction.timestamp} OR (transactions.timestamp = ${fromTransaction.timestamp} AND transactions.`order` < ${fromTransaction.order}))")
-        }
-
-        type?.let { filterType ->
-            val types = filterType.types.map { it.value }.joinToString(", ")
-            whereConditions.add("TransactionMetadata.type IN ($types)")
-        }
-
-        if (whereConditions.isNotEmpty()) {
-            query += " WHERE " + whereConditions.joinToString(" AND ")
-        }
+    override fun getFullTransactionInfo(
+        fromTransaction: Transaction?,
+        type: TransactionFilterType?,
+        limit: Int?,
+        sinceTimestamp: Long?,
+        untilTimestamp: Long?
+    ): List<FullTransactionInfo> {
+        var query = "SELECT transactions.*, Block.*" + transactionsFilteredSql(fromTransaction, type, sinceTimestamp, untilTimestamp)
 
         query += " ORDER BY timestamp DESC, `order` DESC"
 
@@ -305,14 +304,45 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
             query += " LIMIT $limit"
         }
 
-        return getFullTransactionInfo(store.transaction.getTransactionWithBlockBySql(SimpleSQLiteQuery(query)))
+        return getFullTransactionInfo(store.transaction.getTransactionWithBlockBySql(RoomRawQuery(sql = query)))
+    }
+
+    override fun getOldestTransactionTimestamp(type: TransactionFilterType?): Long? {
+        val query = "SELECT MIN(transactions.timestamp)" + transactionsFilteredSql(null, type, null, null)
+
+        return store.transaction.getTransactionTimestampBySql(RoomRawQuery(sql = query))
+    }
+
+    private fun transactionsFilteredSql(
+        fromTransaction: Transaction?,
+        type: TransactionFilterType?,
+        sinceTimestamp: Long?,
+        untilTimestamp: Long?
+    ): String {
+        val whereConditions = mutableListOf<String>()
+        if (fromTransaction != null) {
+            whereConditions.add("(transactions.timestamp < ${fromTransaction.timestamp} OR (transactions.timestamp = ${fromTransaction.timestamp} AND transactions.`order` < ${fromTransaction.order}))")
+        }
+        sinceTimestamp?.let { whereConditions.add("transactions.timestamp >= $it") }
+        untilTimestamp?.let { whereConditions.add("transactions.timestamp < $it") }
+
+        type?.let { filterType ->
+            val types = filterType.types.map { it.value }.joinToString(", ")
+            whereConditions.add("TransactionMetadata.type IN ($types)")
+        }
+
+        val where = if (whereConditions.isEmpty()) "" else " WHERE " + whereConditions.joinToString(" AND ")
+
+        return " FROM (SELECT * FROM `Transaction` UNION ALL SELECT * FROM InvalidTransaction) as transactions" +
+                " LEFT JOIN Block ON transactions.blockHash = Block.headerHash" +
+                " LEFT JOIN TransactionMetadata ON transactions.hash = TransactionMetadata.transactionHash" +
+                where
     }
 
     override fun getFullTransactionInfo(txHash: ByteArray): FullTransactionInfo? {
         return store.transaction.getTransactionWithBlock(txHash)?.let { tx ->
             val inputs = store.input.getInputsWithPrevouts(listOf(txHash))
             val outputs = store.output.getTransactionsOutputs(listOf(txHash))
-            val metadata = store.transactionMetadata.getTransactionMetadata(listOf(txHash))
             val transactionSerializer = requireNotNull(transactionSerializer)
 
             FullTransactionInfo(
@@ -320,8 +350,7 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
                 tx.transaction,
                 inputs.filter { it.input.transactionHash.contentEquals(tx.transaction.hash) },
                 outputs.filter { it.transactionHash.contentEquals(tx.transaction.hash) },
-                metadata.firstOrNull { it.transactionHash.contentEquals(tx.transaction.hash) }
-                    ?: TransactionMetadata(tx.transaction.hash),
+                getMetadata(tx.transaction.hash),
                 transactionSerializer
             )
         }
@@ -364,7 +393,7 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
     }
 
     override fun addTransaction(transaction: FullTransaction) {
-        store.runInTransaction {
+        store.inTransaction {
             addWithoutTransaction(transaction)
         }
     }
@@ -373,18 +402,38 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         store.transaction.update(transaction)
     }
 
-    override fun updateTransaction(transaction: FullTransaction) {
-        store.runInTransaction {
-            store.transaction.update(transaction.header)
-            transaction.inputs.forEach {
-                store.input.update(it)
-            }
-
-            transaction.outputs.forEach {
-                store.output.update(it)
+    override fun updateTransactions(transactions: List<FullTransaction>) {
+        store.inTransaction {
+            transactions.forEach { transaction ->
+                store.transaction.update(transaction.header)
+                store.transactionMetadata.insert(transaction.metadata)
+                transaction.inputs.filter(::isStillOwned).forEach { store.input.update(it) }
+                transaction.outputs.forEach { store.output.update(it) }
             }
         }
+    }
 
+    /** A replacement could take the row over after this copy was read. */
+    private fun isStillOwned(input: TransactionInput): Boolean =
+        getTransactionInputs(input.previousOutputTxHash, input.previousOutputIndex)
+            .any { it.sequence == input.sequence && it.transactionHash.contentEquals(input.transactionHash) }
+
+    override fun isComplete(transaction: FullTransaction): Boolean =
+        HashUtils.doubleSha256(requireNotNull(transactionSerializer).serializeForTransactionHash(transaction))
+            .contentEquals(transaction.header.hash)
+
+    override fun updateInputAddresses(inputs: List<TransactionInput>) {
+        store.inTransaction {
+            inputs.forEach {
+                store.input.updateAddress(
+                    address = it.address,
+                    prevOutputTxHash = it.previousOutputTxHash,
+                    prevOutputIndex = it.previousOutputIndex,
+                    sequence = it.sequence,
+                    transactionHash = it.transactionHash
+                )
+            }
+        }
     }
 
     override fun getBlockTransactions(block: Block): List<Transaction> {
@@ -438,29 +487,64 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         return store.transaction.getIncomingPendingTxCount() > 0
     }
 
-    override fun deleteRelayedPendingTransactions(transactions: List<Transaction>): List<Transaction> {
+    override fun deleteRelayedPendingTransactions(
+        transactions: List<Transaction>,
+        expectedStatus: Int
+    ): List<Transaction> {
         val deletedTransactions = mutableListOf<Transaction>()
 
-        store.runInTransaction {
+        store.inTransaction {
             transactions.forEach { transaction ->
-                // The transaction may be confirmed while the reconciler is doing network lookup.
+                // The transaction's status may have changed (confirmed or relayed) while the
+                // reconciler was doing its network lookup, so re-check it here.
                 val pendingTransaction = store.transaction.getByHash(transaction.hash)
-                    ?.takeIf { it.blockHash == null && it.status == Transaction.Status.RELAYED }
+                    ?.takeIf { it.blockHash == null && it.status == expectedStatus }
                     ?: return@forEach
 
-                store.sentTransaction.getTransaction(pendingTransaction.hash)?.let {
-                    store.sentTransaction.delete(it)
-                }
-
-                store.input.deleteAll(getTransactionInputs(pendingTransaction))
-                store.output.deleteAll(getTransactionOutputs(pendingTransaction))
-                store.transactionMetadata.delete(pendingTransaction.hash)
-                store.transaction.delete(pendingTransaction)
+                deletePendingTransaction(pendingTransaction)
                 deletedTransactions += pendingTransaction
             }
         }
 
         return deletedTransactions
+    }
+
+    // A NEW transaction is only deleted while it has no SentTransaction record, i.e. its bytes were
+    // never handed to the network. The SentTransaction check happens inside the same DB transaction
+    // as the delete, atomically with the re-read of the transaction's current status: a sender that
+    // records a SentTransaction concurrently (see TransactionSender.recordBroadcastAttempt, called
+    // before bytes reach a peer or the API) always wins the race and blocks the delete.
+    override fun deleteNewExpiredTransactions(transactions: List<Transaction>): List<Transaction> {
+        val deletedTransactions = mutableListOf<Transaction>()
+
+        store.inTransaction {
+            transactions.forEach { transaction ->
+                val pendingTransaction = store.transaction.getByHash(transaction.hash)
+                    ?.takeIf { it.blockHash == null && it.status == Transaction.Status.NEW }
+                    ?: return@forEach
+
+                if (store.sentTransaction.getTransaction(pendingTransaction.hash) != null) {
+                    return@forEach
+                }
+
+                deletePendingTransaction(pendingTransaction)
+                deletedTransactions += pendingTransaction
+            }
+        }
+
+        return deletedTransactions
+    }
+
+    private fun deletePendingTransaction(pendingTransaction: Transaction) {
+        store.sentTransaction.getTransaction(pendingTransaction.hash)?.let {
+            store.sentTransaction.delete(it)
+        }
+
+        store.input.deleteAll(getTransactionInputs(pendingTransaction))
+        store.output.deleteAll(getTransactionOutputs(pendingTransaction))
+        store.transactionMetadata.delete(pendingTransaction.hash)
+        handOverConflicts(pendingTransaction)
+        store.transaction.delete(pendingTransaction)
     }
 
     private fun convertToFullTransaction(transaction: Transaction): FullTransaction {
@@ -472,9 +556,12 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
             transactionSerializer = transactionSerializer,
             forceHashUpdate = false,
         ).apply {
-            metadata = TransactionMetadata(transaction.hash)
+            metadata = getMetadata(transaction.hash)
         }
     }
+
+    private fun getMetadata(txHash: ByteArray): TransactionMetadata =
+        store.transactionMetadata.getTransactionMetadata(listOf(txHash)).firstOrNull() ?: TransactionMetadata(txHash)
 
     private fun addWithoutTransaction(transaction: FullTransaction) {
         store.transaction.insert(transaction.header)
@@ -524,15 +611,24 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
     }
 
     override fun moveTransactionToInvalidTransactions(invalidTransactions: List<InvalidTransaction>) {
-        store.runInTransaction {
+        store.inTransaction {
             invalidTransactions.forEach { invalidTransaction ->
                 store.invalidTransaction.insert(invalidTransaction)
 
-                val inputs = store.input.getInputsWithPrevouts(listOf(invalidTransaction.hash))
-                inputs.forEach { input ->
-                    input.previousOutput?.let {
-                        store.output.markFailedToSpend(it.transactionHash, it.index)
+                // Losing to a competitor says nothing about the outputs it tried to spend.
+                val lostConflict = invalidTransaction.conflictingTxHash != null ||
+                    store.input.hasConflictingInput(invalidTransaction.hash)
+                if (!lostConflict) {
+                    store.input.getInputsWithPrevouts(listOf(invalidTransaction.hash)).forEach { input ->
+                        input.previousOutput?.let {
+                            store.output.markFailedToSpend(it.transactionHash, it.index)
+                        }
                     }
+                }
+
+                handOverConflicts(invalidTransaction)
+                store.sentTransaction.getTransaction(invalidTransaction.hash)?.let {
+                    store.sentTransaction.delete(it)
                 }
 
                 store.input.deleteByTxHash(invalidTransaction.hash)
@@ -545,7 +641,7 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
     }
 
     override fun moveInvalidTransactionToTransactions(invalidTransaction: InvalidTransaction, toTransactions: FullTransaction) {
-        store.runInTransaction {
+        store.inTransaction {
             addWithoutTransaction(toTransactions)
             store.invalidTransaction.delete(invalidTransaction.uid)
         }
@@ -599,8 +695,21 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         return store.input.getTransactionInputs(txHashes)
     }
 
-    override fun getTransactionInput(previousOutputTxHash: ByteArray, previousOutputIndex: Long): TransactionInput? {
-        return store.input.getInput(previousOutputTxHash, previousOutputIndex)
+    override fun getTransactionInputs(previousOutputTxHash: ByteArray, previousOutputIndex: Long): List<TransactionInput> {
+        return store.input.getInputs(previousOutputTxHash, previousOutputIndex)
+    }
+
+    override fun moveConflicts(loser: ByteArray, winner: ByteArray) {
+        store.transaction.moveConflicts(loser, winner)
+    }
+
+    private fun handOverConflicts(removed: Transaction) {
+        val winner = removed.conflictingTxHash
+        if (winner != null) {
+            store.transaction.moveConflicts(removed.hash, winner)
+        } else {
+            store.transaction.clearConflicts(removed.hash)
+        }
     }
 
     override fun getTransactionInputsByPrevOutputTxHash(txHash: ByteArray): List<TransactionInput> {
@@ -665,6 +774,23 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
 
     override fun deleteSentTransaction(transaction: SentTransaction) {
         store.sentTransaction.delete(transaction)
+    }
+
+    override fun recordBroadcastAttemptIfPending(transaction: SentTransaction): Boolean {
+        var recorded = false
+
+        store.inTransaction {
+            val isPending = store.transaction.getByHash(transaction.hash)
+                ?.let { it.blockHash == null && it.status == Transaction.Status.NEW }
+                ?: false
+
+            if (isPending) {
+                store.sentTransaction.insert(transaction)
+                recorded = true
+            }
+        }
+
+        return recorded
     }
 
     override fun getChainWork(block: Block): BigInteger {
