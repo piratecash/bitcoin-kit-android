@@ -50,7 +50,8 @@ class BlockchairApi(
                     transactionItem = TransactionItem(
                         blockHash = "",
                         blockHeight = blockHeight,
-                        addressItems = mutableListOf()
+                        addressItems = mutableListOf(),
+                        txHash = transaction.hash
                     )
                     transactionItemsMap[transaction.hash] = transactionItem
                 }
@@ -107,51 +108,53 @@ class BlockchairApi(
 
     private fun fetchTransactions(
         addresses: List<String>,
-        stopHeight: Int? = null,
-        receivedAddressItems: List<AddressItem> = emptyList(),
-        receivedTransactionItems: List<Transaction> = emptyList()
+        stopHeight: Int?
     ): Pair<List<AddressItem>, List<Transaction>> {
-        try {
-            val params = transactionsParams(receivedTransactionItems.size)
-            val url = addressesUrl(addresses)
-            val response = apiManager.doOkHttpGet(url + params).asObject()
-            val data = response.get("data").asObject()
+        val addressItems = mutableListOf<AddressItem>()
+        val transactions = mutableListOf<Transaction>()
+        var offset = 0
 
-            val addressItems = data.get("addresses").asObject().map {
-                val address = it.name
-                val script = it.value.asObject().getString("script_hex", "")
-                AddressItem(script, address)
+        do {
+            val data = fetchAddressesPage(addresses, offset) ?: break
+            val page = data.get("transactions").asArray().map { it.asObject().toTransaction() }
+
+            addressItems += data.get("addresses").asObject().map {
+                AddressItem(script = it.value.asObject().getString("script_hex", ""), address = it.name)
             }
+            transactions += page.filter { it.blockId == null || stopHeight == null || it.blockId > stopHeight }
+            offset += page.size
 
-            val transactionItems = data.get("transactions").asArray().map {
-                val txObject = it.asObject()
-                Transaction(
-                    hash = txObject["hash"].asString(),
-                    blockId = txObject["block_id"]?.asInt(),
-                    balanceChange = txObject["balance_change"].asLong(),
-                    address = txObject["address"].asString()
-                )
-            }
+            // The newest rows come first.
+            val stopHeightReached = stopHeight != null && page.any { it.blockId in 1..stopHeight }
+        } while (page.size == limit && !stopHeightReached)
 
-            val filteredTransactionItems = transactionItems.filter { it.blockId == null || stopHeight == null || it.blockId > stopHeight }
-            val addressesMerged = receivedAddressItems + addressItems
-            val transactionsMerged = receivedTransactionItems + filteredTransactionItems
-
-            return if (filteredTransactionItems.size < limit) {
-                Pair(addressesMerged, transactionsMerged)
-            } else {
-                fetchTransactions(
-                    addresses = addresses,
-                    stopHeight = stopHeight,
-                    receivedAddressItems = addressesMerged,
-                    receivedTransactionItems = transactionsMerged
-                )
-            }
-        } catch (http404Exception: ApiManagerException.Http404Exception) {
-            log.d { "Blockchair API: 404 for addresses ${addresses.joinToString(", ")}" }
-            return Pair(emptyList(), emptyList())
-        }
+        return Pair(addressItems, transactions)
     }
+
+    private fun fetchAddressesPage(addresses: List<String>, offset: Int): JsonObject? =
+        try {
+            apiManager.doOkHttpGet(addressesUrl(addresses) + transactionsParams(offset)).asObject().get("data").asObject()
+        } catch (error: ApiManagerException.Http404Exception) {
+            if (!isAddressesNotFound(error.body)) throw error
+
+            log.d { "Blockchair API: 404 for addresses ${addresses.joinToString(", ")}" }
+            null
+        }
+
+    /** Any other 404 comes from a broken route and says nothing about the history. */
+    private fun isAddressesNotFound(body: String?): Boolean =
+        try {
+            Json.parse(body).asObject().get("context").asObject().getInt("code", 0) == 404
+        } catch (_: RuntimeException) {
+            false
+        }
+
+    private fun JsonObject.toTransaction() = Transaction(
+        hash = get("hash").asString(),
+        blockId = get("block_id")?.asInt(),
+        balanceChange = get("balance_change").asLong(),
+        address = get("address").asString()
+    )
 
     private suspend fun fetchTransactionsByHashes(hashes: List<String>): List<FullApiTransaction> =
         withContext(Dispatchers.IO) {
@@ -173,24 +176,19 @@ class BlockchairApi(
     }
 
     private fun fetchBlockHashes(heights: List<Int>): Map<Int, String> {
-        try {
-            val params = "?limit=0"
-            val url = "$chainId/dashboards/blocks/${heights.joinToString(separator = ",")}"
-            val response = apiManager.doOkHttpGet(url + params).asObject()
+        val params = "?limit=0"
+        val url = "$chainId/dashboards/blocks/${heights.joinToString(separator = ",")}"
+        val response = apiManager.doOkHttpGet(url + params).asObject()
 
-            val map = mutableMapOf<Int, String>()
-            val data = response.get("data").asObject()
-            data.forEach { blockElement ->
-                val block = blockElement.value.asObject()["block"].asObject()
-                val blockHeight = block["id"].asInt()
-                val blockHash = block["hash"].asString()
-                map[blockHeight] = blockHash
-            }
-            return map
-        } catch (http404Exception: ApiManagerException.Http404Exception) {
-            log.d { "Blockchair API: 404 for block heights ${heights.joinToString(", ")}" }
-            return emptyMap()
+        val map = mutableMapOf<Int, String>()
+        val data = response.get("data").asObject()
+        data.forEach { blockElement ->
+            val block = blockElement.value.asObject()["block"].asObject()
+            val blockHeight = block["id"].asInt()
+            val blockHash = block["hash"].asString()
+            map[blockHeight] = blockHash
         }
+        return map
     }
 
     private fun addressesUrl(addresses: List<String>) =

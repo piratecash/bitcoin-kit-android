@@ -41,6 +41,9 @@ interface IStorage {
     val initialRestored: Boolean?
     fun setInitialRestored(isRestored: Boolean)
 
+    val pendingStopHeight: Int?
+    fun savePendingStopHeight(height: Int)
+
     //  PeerAddress
 
     fun getLeastScoreFastestPeerAddressExcludingIps(ips: List<String>): PeerAddress?
@@ -126,7 +129,10 @@ interface IStorage {
     fun addTransaction(transaction: FullTransaction)
     fun updateTransaction(transaction: Transaction)
     fun moveConflicts(loser: ByteArray, winner: ByteArray)
-    fun updateTransaction(transaction: FullTransaction)
+    fun updateTransactions(transactions: List<FullTransaction>)
+
+    /** A copy that lacks a part of the transaction does not hash to its own id. */
+    fun isComplete(transaction: FullTransaction): Boolean
     fun updateInputAddresses(inputs: List<TransactionInput>)
     fun getBlockTransactions(block: Block): List<Transaction>
     fun getNewTransactions(): List<FullTransaction>

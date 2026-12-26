@@ -11,6 +11,9 @@ interface BlockchainStateDao {
     @Query("SELECT * FROM BlockchainState LIMIT 1")
     fun getState(): BlockchainState?
 
+    @Query("UPDATE BlockchainState SET pendingStopHeight = :height")
+    fun savePendingStopHeight(height: Int)
+
     @Delete
     fun delete(state: BlockchainState)
 }

@@ -108,7 +108,7 @@ class BlockchairApiRequestLengthTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 request.path?.let { targets += it }
-                return MockResponse().setResponseCode(404)
+                return MockResponse().setResponseCode(404).setBody("""{"data":null,"context":{"code":404}}""")
             }
         }
         server.start()

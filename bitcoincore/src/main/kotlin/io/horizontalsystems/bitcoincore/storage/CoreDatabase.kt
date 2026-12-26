@@ -41,11 +41,12 @@ import io.horizontalsystems.bitcoincore.storage.migrations.Migration_29_30
 import io.horizontalsystems.bitcoincore.storage.migrations.Migration_30_31
 import io.horizontalsystems.bitcoincore.storage.migrations.Migration_31_32
 import io.horizontalsystems.bitcoincore.storage.migrations.Migration_32_33
+import io.horizontalsystems.bitcoincore.storage.migrations.Migration_33_34
 import io.horizontalsystems.databasenaming.DatabaseNameResolver
 import java.io.File
 
 @Database(
-    version = 33, exportSchema = false, entities = [
+    version = 34, exportSchema = false, entities = [
         BlockchainState::class,
         PeerAddress::class,
         BlockHash::class,
@@ -100,6 +101,7 @@ abstract class CoreDatabase : RoomDatabase() {
 
         private fun RoomDatabase.Builder<CoreDatabase>.applyCoreConfig(): RoomDatabase.Builder<CoreDatabase> =
             addMigrations(
+                Migration_33_34,
                 Migration_32_33,
                 Migration_31_32,
                 Migration_30_31,

@@ -149,7 +149,7 @@ class ApiManager(
                     .use { response ->
                         when {
                             response.isSuccessful -> parse(response)
-                            response.code == 404 -> throw ApiManagerException.Http404Exception
+                            response.code == 404 -> throw ApiManagerException.Http404Exception(authority, response.body?.string())
                             response.code in 500..599 -> {
                                 logger.warning("Server error ${response.code} from $authority")
                                 throw ApiManagerException.Http500Exception(authority, response.code)
@@ -173,7 +173,10 @@ class ApiManager(
 }
 
 sealed class ApiManagerException : Exception() {
-    object Http404Exception : ApiManagerException()
+    class Http404Exception(val host: String, internal val body: String?) : ApiManagerException() {
+        override val message: String
+            get() = "Not found: $host"
+    }
     data class Http500Exception(val host: String, val responseCode: Int) : ApiManagerException() {
         override val message: String
             get() = "Server error $responseCode from $host"

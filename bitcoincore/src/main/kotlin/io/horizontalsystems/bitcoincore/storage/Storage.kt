@@ -21,6 +21,7 @@ import io.horizontalsystems.bitcoincore.models.TransactionMetadata
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
+import io.horizontalsystems.bitcoincore.utils.HashUtils
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -57,7 +58,14 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         get() = store.blockchainState.getState()?.initialRestored
 
     override fun setInitialRestored(isRestored: Boolean) {
-        store.blockchainState.insert(BlockchainState(initialRestored = isRestored))
+        store.blockchainState.insert(BlockchainState(isRestored, pendingStopHeight))
+    }
+
+    override val pendingStopHeight: Int?
+        get() = store.blockchainState.getState()?.pendingStopHeight
+
+    override fun savePendingStopHeight(height: Int) {
+        store.blockchainState.savePendingStopHeight(height)
     }
 
     // PeerAddress
@@ -335,7 +343,6 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         return store.transaction.getTransactionWithBlock(txHash)?.let { tx ->
             val inputs = store.input.getInputsWithPrevouts(listOf(txHash))
             val outputs = store.output.getTransactionsOutputs(listOf(txHash))
-            val metadata = store.transactionMetadata.getTransactionMetadata(listOf(txHash))
             val transactionSerializer = requireNotNull(transactionSerializer)
 
             FullTransactionInfo(
@@ -343,8 +350,7 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
                 tx.transaction,
                 inputs.filter { it.input.transactionHash.contentEquals(tx.transaction.hash) },
                 outputs.filter { it.transactionHash.contentEquals(tx.transaction.hash) },
-                metadata.firstOrNull { it.transactionHash.contentEquals(tx.transaction.hash) }
-                    ?: TransactionMetadata(tx.transaction.hash),
+                getMetadata(tx.transaction.hash),
                 transactionSerializer
             )
         }
@@ -396,19 +402,25 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
         store.transaction.update(transaction)
     }
 
-    override fun updateTransaction(transaction: FullTransaction) {
+    override fun updateTransactions(transactions: List<FullTransaction>) {
         store.inTransaction {
-            store.transaction.update(transaction.header)
-            transaction.inputs.forEach {
-                store.input.update(it)
-            }
-
-            transaction.outputs.forEach {
-                store.output.update(it)
+            transactions.forEach { transaction ->
+                store.transaction.update(transaction.header)
+                store.transactionMetadata.insert(transaction.metadata)
+                transaction.inputs.filter(::isStillOwned).forEach { store.input.update(it) }
+                transaction.outputs.forEach { store.output.update(it) }
             }
         }
-
     }
+
+    /** A replacement could take the row over after this copy was read. */
+    private fun isStillOwned(input: TransactionInput): Boolean =
+        getTransactionInputs(input.previousOutputTxHash, input.previousOutputIndex)
+            .any { it.sequence == input.sequence && it.transactionHash.contentEquals(input.transactionHash) }
+
+    override fun isComplete(transaction: FullTransaction): Boolean =
+        HashUtils.doubleSha256(requireNotNull(transactionSerializer).serializeForTransactionHash(transaction))
+            .contentEquals(transaction.header.hash)
 
     override fun updateInputAddresses(inputs: List<TransactionInput>) {
         store.inTransaction {
@@ -544,9 +556,12 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
             transactionSerializer = transactionSerializer,
             forceHashUpdate = false,
         ).apply {
-            metadata = TransactionMetadata(transaction.hash)
+            metadata = getMetadata(transaction.hash)
         }
     }
+
+    private fun getMetadata(txHash: ByteArray): TransactionMetadata =
+        store.transactionMetadata.getTransactionMetadata(listOf(txHash)).firstOrNull() ?: TransactionMetadata(txHash)
 
     private fun addWithoutTransaction(transaction: FullTransaction) {
         store.transaction.insert(transaction.header)

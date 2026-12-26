@@ -4,18 +4,16 @@ import io.horizontalsystems.bitcoincore.core.HashBytes
 import io.horizontalsystems.bitcoincore.core.IStorage
 import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
+import java.util.concurrent.ConcurrentHashMap
 
 class MyOutputsCache {
-    private val outputsCache = mutableMapOf<HashBytes, MutableMap<Int, Long>>()
+    // The API scan and the peers of a sibling wallet fill it from different threads.
+    private val outputsCache = ConcurrentHashMap<HashBytes, MutableMap<Int, Long>>()
 
     fun add(outputs: List<TransactionOutput>) {
         for (output in outputs) {
             if (output.publicKeyPath != null) {
-                if (!outputsCache.containsKey(HashBytes(output.transactionHash))) {
-                    outputsCache[HashBytes(output.transactionHash)] = mutableMapOf()
-                }
-
-                outputsCache[HashBytes(output.transactionHash)]?.set(output.index, output.value)
+                outputsCache.getOrPut(HashBytes(output.transactionHash)) { ConcurrentHashMap() }[output.index] = output.value
             }
         }
     }

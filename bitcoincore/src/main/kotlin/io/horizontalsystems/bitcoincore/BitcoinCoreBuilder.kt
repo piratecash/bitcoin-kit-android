@@ -562,7 +562,8 @@ class BitcoinCoreBuilder {
                     lastBlockProvider = lastBlockProvider,
                     publicKeyManager = publicKeyManager,
                     blockchain = blockchain,
-                    apiSyncStateManager = apiSyncStateManager
+                    apiSyncStateManager = apiSyncStateManager,
+                    blockTransactionProcessor = blockTransactionProcessor
                 )
                 initialDownload = BlockDownload(
                     blockSyncer,

@@ -2,6 +2,7 @@ package io.horizontalsystems.bitcoincore.apisync.blockchair
 
 import io.horizontalsystems.bitcoincore.RxTestRule
 import io.horizontalsystems.bitcoincore.apisync.model.BlockHeaderItem
+import io.horizontalsystems.bitcoincore.apisync.model.TransactionItem
 import io.horizontalsystems.bitcoincore.blocks.Blockchain
 import io.horizontalsystems.bitcoincore.core.IApiSyncerListener
 import io.horizontalsystems.bitcoincore.core.IApiTransactionProvider
@@ -9,6 +10,7 @@ import io.horizontalsystems.bitcoincore.core.IPublicKeyManager
 import io.horizontalsystems.bitcoincore.core.IStorage
 import io.horizontalsystems.bitcoincore.managers.ApiSyncStateManager
 import io.horizontalsystems.bitcoincore.managers.IRestoreKeyConverter
+import io.horizontalsystems.bitcoincore.transactions.BlockTransactionProcessor
 import io.reactivex.schedulers.TestScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -32,7 +34,7 @@ class BlockchairApiSyncerRetryTest {
     private val lastBlockProvider = mock<LastBlockProvider>()
     private val publicKeyManager = mock<IPublicKeyManager>()
     private val blockchain = mock<Blockchain>()
-    private val apiSyncStateManager = mock<ApiSyncStateManager>()
+    private var pendingStopHeight = STOP_HEIGHT
     private val listener = mock<IApiSyncerListener>()
     private val retryScheduler = TestScheduler()
 
@@ -43,7 +45,12 @@ class BlockchairApiSyncerRetryTest {
         RxTestRule.setup()
 
         whenever(storage.getPublicKeys()).thenReturn(listOf())
-        whenever(storage.downloadedTransactionsBestBlockHeight()).thenReturn(STOP_HEIGHT)
+        whenever(storage.downloadedTransactionsBestBlockHeight()).thenReturn(STOP_HEIGHT + 10_000)
+        whenever(storage.pendingStopHeight).thenAnswer { pendingStopHeight }
+        whenever(storage.savePendingStopHeight(any())).thenAnswer {
+            pendingStopHeight = it.getArgument(0)
+            Unit
+        }
         whenever(lastBlockProvider.lastBlockHeader())
             .thenReturn(BlockHeaderItem(byteArrayOf(1), 900_000, 0))
 
@@ -54,7 +61,8 @@ class BlockchairApiSyncerRetryTest {
             lastBlockProvider,
             publicKeyManager,
             blockchain,
-            apiSyncStateManager,
+            ApiSyncStateManager(storage, true),
+            mock<BlockTransactionProcessor>(),
             retryScheduler
         )
         syncer.listener = listener
@@ -124,44 +132,62 @@ class BlockchairApiSyncerRetryTest {
 
     @Test
     fun sync_retryAfterPartialProgress_keepsTheOriginalCutoff() {
-        // The failed attempt discovered block hashes, so the storage cutoff rises before the retry.
-        whenever(storage.downloadedTransactionsBestBlockHeight())
-            .thenReturn(STOP_HEIGHT, STOP_HEIGHT + 5_000)
-        whenever(transactionProvider.transactions(any(), any()))
+        whenever(transactionProvider.transactions(any(), any())).thenReturn(listOf(newItem()))
+        whenever(lastBlockProvider.lastBlockHeader())
             .thenThrow(RuntimeException("stream was reset: CANCEL"))
-            .thenReturn(listOf())
+            .thenReturn(BlockHeaderItem(byteArrayOf(1), 900_000, 0))
 
         syncer.sync()
+        assertEquals(STOP_HEIGHT, pendingStopHeight)
         advancePastRetry(0)
 
-        val stopHeights = argumentCaptor<Int>()
-        verify(transactionProvider, times(2)).transactions(any(), stopHeights.capture())
-        assertEquals(listOf(STOP_HEIGHT, STOP_HEIGHT), stopHeights.allValues)
+        assertEquals(listOf(STOP_HEIGHT, STOP_HEIGHT), requestedStopHeights(2))
+        assertEquals(newItem().blockHeight, pendingStopHeight)
     }
 
     @Test
-    fun sync_staleRunFinishesItsCutoffQuery_doesNotChangeTheNewRunCutoff() {
-        // The stale run is replaced while its own cutoff query is still in flight, then returns a
-        // height discovered after the replacement started.
+    fun sync_replacedRunGetsItsAnswerLate_doesNotMoveTheCutoff() {
+        val requests = AtomicInteger()
+        whenever(transactionProvider.transactions(any(), any())).thenAnswer {
+            if (requests.getAndIncrement() == 0) {
+                syncer.sync()
+                listOf(newItem())
+            } else {
+                emptyList()
+            }
+        }
+
+        syncer.sync()
+
+        assertEquals(listOf(STOP_HEIGHT, STOP_HEIGHT), requestedStopHeights(2))
+        assertEquals(STOP_HEIGHT, pendingStopHeight)
+        verify(listener).onSyncSuccess()
+    }
+
+    @Test
+    fun sync_runReplacedWhileReadingItsCutoff_retryOfTheNewRunKeepsTheCutoff() {
         val queries = AtomicInteger()
         whenever(storage.downloadedTransactionsBestBlockHeight()).thenAnswer {
-            if (queries.getAndIncrement() == 0) {
-                syncer.sync()
-                STOP_HEIGHT + 5_000
-            } else {
-                STOP_HEIGHT
-            }
+            if (queries.getAndIncrement() == 0) syncer.sync()
+            STOP_HEIGHT + 5_000
         }
         whenever(transactionProvider.transactions(any(), any()))
             .thenThrow(RuntimeException("stream was reset: CANCEL"))
-            .thenReturn(listOf())
+            .thenReturn(emptyList())
 
         syncer.sync()
         advancePastRetry(0)
 
+        assertEquals(listOf(STOP_HEIGHT, STOP_HEIGHT), requestedStopHeights(2))
+        assertEquals(STOP_HEIGHT, pendingStopHeight)
+    }
+
+    private fun newItem() = TransactionItem("0a", STOP_HEIGHT + 5_000, mutableListOf())
+
+    private fun requestedStopHeights(requests: Int): List<Int> {
         val stopHeights = argumentCaptor<Int>()
-        verify(transactionProvider, times(2)).transactions(any(), stopHeights.capture())
-        assertEquals(listOf(STOP_HEIGHT, STOP_HEIGHT), stopHeights.allValues)
+        verify(transactionProvider, times(requests)).transactions(any(), stopHeights.capture())
+        return stopHeights.allValues
     }
 
     private fun advancePastRetry(attempt: Int) {

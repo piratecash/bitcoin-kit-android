@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore.apisync.blockchair
 
+import io.horizontalsystems.bitcoincore.apisync.model.TransactionItem
 import io.horizontalsystems.bitcoincore.blocks.Blockchain
 import io.horizontalsystems.bitcoincore.core.IApiSyncer
 import io.horizontalsystems.bitcoincore.core.IApiSyncerListener
@@ -13,6 +14,7 @@ import io.horizontalsystems.bitcoincore.models.BlockHash
 import io.horizontalsystems.bitcoincore.models.BlockHashPublicKey
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.storage.BlockHeader
+import io.horizontalsystems.bitcoincore.transactions.BlockTransactionProcessor
 import io.reactivex.Scheduler
 import io.reactivex.Single
 import io.reactivex.disposables.CompositeDisposable
@@ -29,6 +31,7 @@ class BlockchairApiSyncer(
     private val publicKeyManager: IPublicKeyManager,
     private val blockchain: Blockchain,
     private val apiSyncStateManager: ApiSyncStateManager,
+    private val blockTransactionProcessor: BlockTransactionProcessor,
     private val retryScheduler: Scheduler = Schedulers.io(),
 ) : IApiSyncer {
 
@@ -110,8 +113,8 @@ class BlockchairApiSyncer(
     private fun scanSingle(run: SyncRun): Single<Unit> = Single.create { emitter ->
         try {
             val allKeys = storage.getPublicKeys()
-            val stopHeight = run.stopHeight
-                ?: storage.downloadedTransactionsBestBlockHeight().also { run.stopHeight = it }
+            val stopHeight = apiSyncStateManager.stopHeight()
+            run.scannedHeight = stopHeight
             fetchRecursive(run, allKeys, allKeys, stopHeight)
 
             if (isCurrent(run)) {
@@ -121,7 +124,7 @@ class BlockchairApiSyncer(
             // fetchLastBlock() is another blocking request, so the token is rechecked after it:
             // a late onSyncSuccess() would restart the peer group the pause had just stopped.
             if (isCurrent(run)) {
-                apiSyncStateManager.restored = true
+                apiSyncStateManager.onScanCompleted(run.scannedHeight)
                 listener?.onSyncSuccess()
             }
 
@@ -160,9 +163,9 @@ class BlockchairApiSyncer(
         // than starting one the pause has already cancelled.
         if (!isCurrent(run)) return
 
-        val transactionItems = transactionProvider.transactions(addresses, stopHeight)
-        // The request above is not interruptible, so this is the first point where a terminate()
-        // can take effect — before any storage write and before the next round of requests.
+        val transactionItems = fetchMissing(run, addresses, stopHeight)
+        // The requests above are not interruptible, so a terminate() has to take effect here —
+        // before the queue is written and before the next round of requests.
         if (!isCurrent(run)) return
 
         val blockHashes = mutableListOf<BlockHash>()
@@ -199,16 +202,32 @@ class BlockchairApiSyncer(
         }
     }
 
+    private fun fetchMissing(run: SyncRun, addresses: List<String>, stopHeight: Int): List<TransactionItem> {
+        val blockchairProvider = transactionProvider as? BlockchairTransactionProvider
+        val transactionItems = blockchairProvider?.confirmedTransactions(addresses, stopHeight)
+            ?: transactionProvider.transactions(addresses, stopHeight)
+        run.scannedHeight = maxOf(run.scannedHeight, transactionItems.maxOfOrNull { it.blockHeight } ?: 0)
+
+        val missing = transactionItems.filter { item ->
+            // A long history takes a while to recalculate, and a paused wallet must not go on with it.
+            if (!isCurrent(run)) return emptyList()
+
+            val hash = item.txHash?.toReversedByteArray()
+            hash == null || !blockTransactionProcessor.recalculateStored(hash, item.blockHeight)
+        }
+
+        return blockchairProvider?.resolveBlockHashes(missing) ?: missing
+    }
+
     // Retry state belongs to the run, not to the syncer: a stale run that terminate() could not
     // interrupt must never write into the state of the run that replaced it.
     private class SyncRun {
         @Volatile
         var attempt = 0
 
-        // Frozen for the whole run: a retry must not raise the cutoff past the block hashes the
-        // failed attempt itself discovered, or addresses derived later lose their history below it.
+        /** The newest transaction the server has returned, stored or not. */
         @Volatile
-        var stopHeight: Int? = null
+        var scannedHeight = 0
     }
 
     private companion object {
