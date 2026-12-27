@@ -20,6 +20,7 @@ import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -84,6 +85,8 @@ class PeerConnection internal constructor(
     private val sendQueue = ConcurrentLinkedQueue<IMessage>()
     private val draining = AtomicBoolean(false)
 
+    private val readPace = ReadPace()
+
     // Held for the duration of each write, and by teardown before it wipes cipher keys, so a wipe
     // can never land in the middle of an encryption.
     private val writeLock = ReentrantLock()
@@ -113,12 +116,7 @@ class PeerConnection internal constructor(
 
             while (isRunning) {
                 listener.onTimePeriodPassed()
-
-                Thread.sleep(1000)
-
-                while (isRunning && input.available() > 0) {
-                    receiveMessage(bitcoinInput)
-                }
+                receiveForOnePeriod(input, bitcoinInput)
             }
         } catch (e: Exception) {
             close(e)
@@ -127,6 +125,20 @@ class PeerConnection internal constructor(
             listener.disconnected((closeState.get() as? CloseState.Closed)?.error)
         }
     }
+
+    private fun receiveForOnePeriod(input: InputStream, bitcoinInput: BitcoinInput) {
+        val periodEndMs = monotonicMs() + ReadPace.MAX_PAUSE_MS
+
+        do {
+            readPace.awaitNextCheck(monotonicMs(), periodEndMs)
+
+            while (isRunning && input.available() > 0) {
+                receiveMessage(bitcoinInput)
+            }
+        } while (isRunning && monotonicMs() < periodEndMs)
+    }
+
+    private fun monotonicMs() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 
     /**
      * v1 keeps its historical swallow-and-continue behaviour; a v2 framing failure must not, because
@@ -223,6 +235,7 @@ class PeerConnection internal constructor(
                     if (!isRunning) return@withLock
                     logger.info("${network.logTag}: => $message")
                     transport.writeMessage(message, output)
+                    readPace.onSent(message, monotonicMs())
                 }
             }
         } catch (e: Exception) {
