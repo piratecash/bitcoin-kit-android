@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore
 
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 
@@ -10,33 +11,28 @@ import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
  *
  */
 class DustCalculator(dustRelayTxFee: Int, val sizeCalculator: TransactionSizeCalculator) {
-    val minFeeRate = dustRelayTxFee / 1000
+    private val dustRelayFeeRate = FeeRate(dustRelayTxFee.toLong())
 
     /**
      *@param type The ScriptType (Ex: P2PKH, P2WPKH, P2SH, etc.)
      *@return The minimum amount of satoshis required to make a transaction.
      */
     fun dust(type: ScriptType): Int {
-        // https://github.com/bitcoin/bitcoin/blob/c536dfbcb00fb15963bf5d507b7017c241718bf6/src/policy/policy.cpp#L18
-
-        var size = sizeCalculator.outputSize(type)
-
-        size += when (type) {
+        // Nodes count the cost of spending the output the same way for every witness program:
+        // https://github.com/bitcoin/bitcoin/blob/v30.0/src/policy/policy.cpp#L26
+        val spendingSize = when (type) {
             ScriptType.P2WPKH,
             ScriptType.P2WSH,
-                -> {
-                sizeCalculator.inputSize(ScriptType.P2WPKH) + sizeCalculator.witnessSize(ScriptType.P2WPKH) / 4
-            }
-
-            ScriptType.P2TR -> {
-                sizeCalculator.inputSize(ScriptType.P2TR) + sizeCalculator.witnessSize(ScriptType.P2TR) / 4
-            }
-
-            else -> {
-                sizeCalculator.inputSize(ScriptType.P2PKH)
-            }
+            ScriptType.P2TR,
+            ScriptType.P2MR -> WITNESS_SPENDING_SIZE
+            else -> LEGACY_SPENDING_SIZE
         }
 
-        return size * minFeeRate
+        return dustRelayFeeRate.fee(sizeCalculator.outputSize(type) + spendingSize).toInt()
+    }
+
+    private companion object {
+        const val WITNESS_SPENDING_SIZE = 67L
+        const val LEGACY_SPENDING_SIZE = 148L
     }
 }

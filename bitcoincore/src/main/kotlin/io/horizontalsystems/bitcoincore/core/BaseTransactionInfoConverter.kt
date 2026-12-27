@@ -3,7 +3,7 @@ package io.horizontalsystems.bitcoincore.core
 import io.horizontalsystems.bitcoincore.crypto.Bech32Segwit
 import io.horizontalsystems.bitcoincore.exceptions.AddressFormatException
 import io.horizontalsystems.bitcoincore.extensions.toReversedHex
-import io.horizontalsystems.bitcoincore.io.BitcoinInput
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.InvalidTransaction
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
@@ -15,10 +15,15 @@ import io.horizontalsystems.bitcoincore.models.TransactionStatus
 import io.horizontalsystems.bitcoincore.models.rbfEnabled
 import io.horizontalsystems.bitcoincore.storage.FullTransactionInfo
 import io.horizontalsystems.bitcoincore.storage.InputWithPreviousOutput
+import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
+import io.horizontalsystems.bitcoincore.transactions.scripts.OP_RETURN
+import io.horizontalsystems.bitcoincore.transactions.scripts.Script
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
-import java.io.ByteArrayInputStream
 
-class BaseTransactionInfoConverter(private val pluginManager: PluginManager) {
+class BaseTransactionInfoConverter(
+    private val pluginManager: PluginManager,
+    private val sizeCalculator: TransactionSizeCalculator
+) {
 
     fun transactionInfo(fullTransaction: FullTransactionInfo): TransactionInfo {
         val transaction = fullTransaction.header
@@ -43,7 +48,14 @@ class BaseTransactionInfoConverter(private val pluginManager: PluginManager) {
                 }
             }
 
-            inputsInfo.add(TransactionInputInfo(mine, value, input.walletAddress()))
+            inputsInfo.add(
+                TransactionInputInfo(
+                    mine,
+                    value,
+                    input.walletAddress(),
+                    "${input.input.previousOutputTxHash.toReversedHex()}:${input.input.previousOutputIndex}"
+                )
+            )
         }
 
         fullTransaction.outputs.forEach { output ->
@@ -74,22 +86,25 @@ class BaseTransactionInfoConverter(private val pluginManager: PluginManager) {
             timestamp = transaction.timestamp,
             status = TransactionStatus.getByCode(transaction.status) ?: TransactionStatus.NEW,
             conflictingTxHash = transaction.conflictingTxHash?.toReversedHex(),
-            rbfEnabled = rbfEnabled
+            rbfEnabled = rbfEnabled,
+            feeRate = feeRate(fullTransaction)
         )
+    }
+
+    private fun feeRate(fullTransaction: FullTransactionInfo): FeeRate? {
+        val fee = fullTransaction.metadata.fee ?: return null
+        val previousOutputs = fullTransaction.inputs.map { it.previousOutput ?: return null }
+
+        return FeeRate.ofFee(fee, sizeCalculator.transactionSize(previousOutputs, fullTransaction.outputs))
     }
 
     private fun parseMemo(output: TransactionOutput): String? {
         if (output.scriptType != ScriptType.NULL_DATA) return null
         val payload = output.lockingScriptPayload ?: return null
-        if (payload.isEmpty()) return null
+        val chunks = Script(payload).chunks
+        if (chunks.size != 2 || chunks[0].opcode != OP_RETURN) return null
 
-        return try {
-            val input = BitcoinInput(ByteArrayInputStream(payload))
-            input.readByte() // op_return
-            input.readString()
-        } catch (e: Throwable) {
-            null
-        }
+        return chunks[1].data?.let { String(it, Charsets.UTF_8) }
     }
 
     private fun InputWithPreviousOutput.walletAddress(): String? {

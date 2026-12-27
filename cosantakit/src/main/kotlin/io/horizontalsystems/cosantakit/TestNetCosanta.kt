@@ -23,7 +23,7 @@ class TestNetCosanta : Network() {
 
     override val maxBlockSize = 1_000_000
     override val dustRelayTxFee =
-        1000 // https://github.com/dashpay/dash/blob/master/src/policy/policy.h#L36
+        3000 // https://github.com/dashpay/dash/blob/master/src/policy/policy.h#L36
 
     override var dnsSeeds = listOf(
         "m1.cosanta.net",
@@ -31,4 +31,11 @@ class TestNetCosanta : Network() {
     )
 
     override val logTag = "COSA"
+
+    override val supportsV2Transport = true
+    override val usesDashV2ShortIds = true
+
+    // Matches this node family's MAX_PROTOCOL_MESSAGE_LENGTH (src/net.h), which is 3 MiB rather
+    // than Bitcoin's 4 MB.
+    override val maxProtocolMessageLength = 3 * 1024 * 1024
 }

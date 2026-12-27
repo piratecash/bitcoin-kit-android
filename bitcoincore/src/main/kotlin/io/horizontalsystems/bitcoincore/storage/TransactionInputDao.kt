@@ -12,6 +12,22 @@ interface TransactionInputDao {
     @Update(onConflict = OnConflictStrategy.REPLACE)
     fun update(input: TransactionInput)
 
+    /** Bound to the owner: a replacement takes over the input rows of the transaction it conflicts with. */
+    @Query(
+        """
+        UPDATE TransactionInput SET address = :address
+        WHERE previousOutputTxHash = :prevOutputTxHash AND previousOutputIndex = :prevOutputIndex
+            AND sequence = :sequence AND transactionHash = :transactionHash
+        """
+    )
+    fun updateAddress(
+        address: String?,
+        prevOutputTxHash: ByteArray,
+        prevOutputIndex: Long,
+        sequence: Long,
+        transactionHash: ByteArray
+    )
+
     @Delete
     fun delete(input: TransactionInput)
 
@@ -42,5 +58,20 @@ interface TransactionInputDao {
 
     @Query("SELECT * FROM TransactionInput where TransactionInput.previousOutputTxHash = :prevOutputTxHash and TransactionInput.previousOutputIndex = :prevOutputIndex")
     fun getInput(prevOutputTxHash: ByteArray, prevOutputIndex: Long): TransactionInput?
+
+    @Query("SELECT * FROM TransactionInput WHERE previousOutputTxHash = :prevOutputTxHash AND previousOutputIndex = :prevOutputIndex")
+    fun getInputs(prevOutputTxHash: ByteArray, prevOutputIndex: Long): List<TransactionInput>
+
+    @Query("""
+        SELECT EXISTS (
+            SELECT 1 FROM TransactionInput AS own
+            INNER JOIN TransactionInput AS other
+                ON other.previousOutputTxHash = own.previousOutputTxHash
+                AND other.previousOutputIndex = own.previousOutputIndex
+                AND other.transactionHash != own.transactionHash
+            WHERE own.transactionHash = :txHash
+        )
+    """)
+    fun hasConflictingInput(txHash: ByteArray): Boolean
 
 }

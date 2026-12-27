@@ -8,6 +8,7 @@ import io.horizontalsystems.bitcoincore.extensions.toReversedByteArray
 import io.horizontalsystems.bitcoincore.extensions.toReversedHex
 import io.horizontalsystems.bitcoincore.managers.UnspentOutputProvider
 import io.horizontalsystems.bitcoincore.models.Address
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionOutput
@@ -24,6 +25,8 @@ import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
 import io.horizontalsystems.bitcoincore.transactions.builder.LockTimeSetter
 import io.horizontalsystems.bitcoincore.transactions.builder.MutableTransaction
 import io.horizontalsystems.bitcoincore.transactions.extractors.TransactionMetadataExtractor
+import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
+import io.horizontalsystems.bitcoincore.utils.IAddressConverter
 import io.horizontalsystems.bitcoincore.utils.ShuffleSorter
 import kotlin.math.min
 
@@ -38,31 +41,60 @@ class ReplacementTransactionBuilder(
     private val conflictsResolver: TransactionConflictsResolver,
     private val transactionSerializer: BaseTransactionSerializer,
     private val lockTimeSetter: LockTimeSetter,
-    private val transactionVersion: Int
+    private val transactionVersion: Int,
+    private val addressConverter: IAddressConverter,
+    private val changeScriptType: ScriptType,
+    private val incrementalRelayFeeRate: FeeRate
 ) {
 
-    private fun replacementTransaction(
-        minFee: Long,
-        minFeeRate: Int,
-        utxo: List<TransactionOutput>,
+    private class OriginalTransaction(
+        val info: FullTransactionInfo,
+        val utxo: List<TransactionOutput>,
+        val size: Long,
+        val feeRate: FeeRate,
+        /** Everything the replacement evicts, the transaction itself included. */
+        val replaced: List<FullTransactionInfo>
+    ) {
+        val replacedFee = replaced.sumOf { it.metadata.fee ?: 0 }
+    }
+
+    private class Candidate(val utxo: List<UnspentOutput>, val outputs: List<TransactionOutput>, val fee: Long)
+
+    private inner class RequiredFee(
+        private val original: OriginalTransaction,
+        requestedRate: FeeRate = FeeRate.ZERO,
+        private val minFee: Long = 0
+    ) {
+        private val feeRate = maxOf(requestedRate, original.feeRate + incrementalRelayFeeRate)
+
+        fun forSize(size: Long) = maxOf(minFee, feeRate.fee(size), minReplacementFee(original, size))
+    }
+
+    private fun minReplacementFee(original: OriginalTransaction, size: Long) =
+        original.replacedFee + incrementalRelayFeeRate.fee(size)
+
+    // Signatures can be shorter than estimated, so the estimate understates the real rate; stored ones can't help, peer-fetched transactions lack witness.
+    private fun originalFeeRate(originalFee: Long, originalSize: Long, utxo: List<TransactionOutput>) =
+        FeeRate.ofFee(originalFee, originalSize - utxo.sumOf { signatureMargin(it.scriptType) })
+
+    private fun signatureMargin(scriptType: ScriptType) =
+        if (scriptType.isWitness) WITNESS_SIGNATURE_MARGIN else LEGACY_SIGNATURE_MARGIN
+
+    private fun candidate(
+        original: OriginalTransaction,
+        utxo: List<UnspentOutput>,
         fixedOutputs: List<TransactionOutput>,
-        outputs: List<TransactionOutput>
-    ): Pair<List<TransactionOutput>, /*Fee*/Long>? {
+        outputs: List<TransactionOutput>,
+        requiredFee: RequiredFee
+    ): Candidate? {
+        val previousOutputs = original.utxo + utxo.map { it.output }
+        val size = sizeCalculator.transactionSize(previousOutputs = previousOutputs, outputs = fixedOutputs + outputs)
 
-        var minFee = minFee
-        val size = sizeCalculator.transactionSize(previousOutputs = utxo, outputs = fixedOutputs + outputs)
+        val fee = previousOutputs.sumOf { it.value } - (fixedOutputs + outputs).sumOf { it.value }
+        val required = requiredFee.forSize(size)
 
-        val inputsValue = utxo.sumOf { it.value }
-        val outputsValue = (fixedOutputs + outputs).sumOf { it.value }
-        val fee = inputsValue - outputsValue
-        val feeRate = fee / size
-
-        if (feeRate < minFeeRate) {
-            minFee = minFeeRate * size
-        }
-
-        if (fee >= minFee) {
-            return Pair(outputs, fee)
+        if (fee == required || (fee > required && outputs.isEmpty())) {
+            return Candidate(utxo, outputs, fee)
         }
 
         if (outputs.isEmpty()) {
@@ -70,23 +102,36 @@ class ReplacementTransactionBuilder(
         }
 
         val output = TransactionOutput(outputs.first())
-        output.value = output.value - (minFee - fee)
+        output.value = output.value + fee - required
 
         if (output.value > dustCalculator.dust(output.scriptType)) {
-            return Pair(listOf(output) + outputs.drop(1), fee)
+            return Candidate(utxo, listOf(output) + outputs.drop(1), required)
         }
 
         return null
     }
 
+    private fun confirmedUtxoByValue() =
+        unspentOutputProvider.getConfirmedSpendableUtxo(UtxoFilters()).sortedBy { it.output.value }
+
+    private fun ownOutput(value: Long, address: Address, publicKey: PublicKey) =
+        TransactionOutput(value = value, index = 0, address = address, publicKey = publicKey)
+
+    private fun newChangeOutput(value: Long): TransactionOutput {
+        val publicKey = publicKeyManager.changePublicKey()
+
+        return ownOutput(value, addressConverter.convert(publicKey, changeScriptType), publicKey)
+    }
+
     private fun incrementedSequence(inputWithPreviousOutput: InputWithPreviousOutput): Long {
-        val input = inputWithPreviousOutput.input
+        val sequence = inputWithPreviousOutput.input.sequence
 
-        if (inputWithPreviousOutput.previousOutput?.pluginId != null) {
-            return pluginManager.incrementedSequence(inputWithPreviousOutput)
+        return when {
+            inputWithPreviousOutput.previousOutput?.pluginId != null -> pluginManager.incrementedSequence(inputWithPreviousOutput)
+            // Without the disable bit BIP68 reads the incremented value as "wait for this many confirmations".
+            sequence and RELATIVE_LOCK_DISABLED == 0L -> RELATIVE_LOCK_DISABLED or (sequence + 1)
+            else -> min(sequence + 1, 0xFFFFFFFF)
         }
-
-        return min(input.sequence + 1, 0xFFFFFFFF)
     }
 
     private fun inputToSign(previousOutput: TransactionOutput, prevOutputPublicKey: PublicKey, sequence: Long): InputToSign {
@@ -124,196 +169,192 @@ class ReplacementTransactionBuilder(
         mutableTransaction.outputs = sorted
     }
 
-    private fun speedUpReplacement(
-        originalFullInfo: FullTransactionInfo,
-        minFee: Long,
-        originalFeeRate: Int,
-        fixedUtxo: List<TransactionOutput>
-    ): MutableTransaction? {
-        // If an output has a pluginId, it most probably has a time-locked value and it shouldn't be altered.
-        var fixedOutputs = originalFullInfo.outputs.filter { it.publicKeyPath == null || it.pluginId != null }
-        val myOutputs = originalFullInfo.outputs.filter { it.publicKeyPath != null && it.pluginId == null }
-        val myChangeOutputs = myOutputs.filter { it.changeOutput }.sortedBy { it.value }
-        val myExternalOutputs = myOutputs.filter { !it.changeOutput }.sortedBy { it.value }
-
-        var sortedOutputs = myChangeOutputs + myExternalOutputs
-        if (fixedOutputs.isEmpty() && sortedOutputs.isNotEmpty()) {
-            fixedOutputs = listOf(sortedOutputs.last())
-            sortedOutputs = sortedOutputs.dropLast(1)
-        }
-        val unusedUtxo = unspentOutputProvider.getConfirmedSpendableUtxo(UtxoFilters()).sortedBy { it.output.value }
-        var optimalReplacement: Triple</*inputs*/ List<UnspentOutput>, /*outputs*/ List<TransactionOutput>, /*fee*/ Long>? = null
-
-        var utxoCount = 0
-        do {
-            val utxo = unusedUtxo.take(utxoCount)
-            var outputsCount = sortedOutputs.size
-
-            do {
-                val outputs = sortedOutputs.takeLast(outputsCount)
-
-                replacementTransaction(
-                    minFee = minFee,
-                    minFeeRate = originalFeeRate,
-                    utxo = fixedUtxo + utxo.map { it.output },
-                    fixedOutputs = fixedOutputs,
-                    outputs = outputs
-                )?.let { (outputs, fee) ->
-                    optimalReplacement.let { _optimalReplacement ->
-                        if (_optimalReplacement != null) {
-                            if (_optimalReplacement.third > fee) {
-                                optimalReplacement = Triple(utxo, outputs, fee)
-                            }
-                        } else {
-                            optimalReplacement = Triple(utxo, outputs, fee)
-                        }
-                    }
-                }
-
-                outputsCount--
-            } while (outputsCount >= 0)
-
-            utxoCount++
-        } while (utxoCount <= unusedUtxo.size)
-
-        return optimalReplacement?.let { (inputs, outputs, _) ->
-            val mutableTransaction = MutableTransaction()
-            mutableTransaction.transaction.version = transactionVersion
-            setInputs(
-                mutableTransaction = mutableTransaction,
-                originalInputs = originalFullInfo.inputs,
-                additionalInputs = inputs
-            )
-            setOutputs(
-                mutableTransaction = mutableTransaction,
-                outputs = fixedOutputs + outputs
-            )
-            lockTimeSetter.setLockTime(mutableTransaction)
-            mutableTransaction
-        }
-    }
-
-    private fun cancelReplacement(
-        originalFullInfo: FullTransactionInfo,
-        minFee: Long,
-        originalFeeRate: Int,
-        fixedUtxo: List<TransactionOutput>,
-        userAddress: Address,
-        publicKey: PublicKey
-    ): MutableTransaction? {
-        val unusedUtxo = unspentOutputProvider.getConfirmedSpendableUtxo(UtxoFilters()).sortedBy { it.output.value }
-        val originalInputsValue = fixedUtxo.sumOf { it.value }
-
-        var optimalReplacement: Triple</*inputs*/ List<UnspentOutput>, /*outputs*/ List<TransactionOutput>, /*fee*/ Long>? = null
-
-        var utxoCount = 0
-        val outputs = listOf(
-            TransactionOutput(
-                value = originalInputsValue - minFee,
-                index = 0,
-                script = userAddress.lockingScript,
-                type = userAddress.scriptType,
-                address = userAddress.stringValue,
-                lockingScriptPayload = userAddress.lockingScriptPayload,
-                publicKey = publicKey
-            )
+    private fun mutableTransaction(
+        original: OriginalTransaction,
+        additionalInputs: List<UnspentOutput>,
+        outputs: List<TransactionOutput>
+    ): MutableTransaction {
+        val mutableTransaction = MutableTransaction()
+        mutableTransaction.transaction.version = transactionVersion
+        setInputs(
+            mutableTransaction = mutableTransaction,
+            originalInputs = original.info.inputs,
+            additionalInputs = additionalInputs
         )
-        do {
-            if (originalInputsValue - minFee < dustCalculator.dust(userAddress.scriptType)) {
-                utxoCount++
-                continue
+        setOutputs(mutableTransaction, outputs)
+        return mutableTransaction
+    }
+
+    /** The cheapest set of spare coins and own outputs that pays for a speed-up. */
+    private inner class SpeedUpSearch(
+        private val original: OriginalTransaction,
+        private val fixedOutputs: List<TransactionOutput>,
+        private val ownOutputs: List<TransactionOutput>,
+        private val requiredFee: RequiredFee
+    ) {
+        private var cheapest: Candidate? = null
+
+        // Stands in for a new change output, so no key is requested unless this candidate wins.
+        private val changePlaceholder = TransactionOutput().apply { scriptType = changeScriptType }
+
+        fun findCheapest(): Candidate? {
+            if (tryCoins(emptyList())) return cheapest
+
+            val spareCoins = confirmedUtxoByValue()
+            for (count in 1..spareCoins.size) {
+                if (tryCoins(spareCoins.take(count))) break
             }
 
-            val utxo = unusedUtxo.take(utxoCount)
+            // The fee depends only on how many coins of each input size are added, so the most valuable ones are enough.
+            tryGroups(
+                groups = spareCoins.asReversed().groupBy { it.output.scriptType to it.output.redeemScript?.size }.values.toList(),
+                coins = emptyList()
+            )
+            return cheapest
+        }
 
-            replacementTransaction(
-                minFee = minFee,
-                minFeeRate = originalFeeRate,
-                utxo = fixedUtxo + utxo.map { it.output },
-                fixedOutputs = listOf(),
-                outputs = outputs
-            )?.let { (outputs, fee) ->
-                optimalReplacement.let { _optimalReplacement ->
-                    if (_optimalReplacement != null) {
-                        if (_optimalReplacement.third > fee) {
-                            optimalReplacement = Triple(utxo, outputs, fee)
-                        }
-                    } else {
-                        optimalReplacement = Triple(utxo, outputs, fee)
-                    }
-                }
+        private fun tryGroups(groups: List<List<UnspentOutput>>, coins: List<UnspentOutput>) {
+            val group = groups.firstOrNull() ?: return
+
+            for (count in 0..group.size) {
+                val extendedCoins = coins + group.take(count)
+                if (count > 0 && tryCoins(extendedCoins)) return
+                tryGroups(groups.drop(1), extendedCoins)
             }
+        }
 
-            utxoCount++
-        } while (utxoCount <= unusedUtxo.size)
+        /** True when these coins leave change: any more of them would only raise the fee. */
+        private fun tryCoins(coins: List<UnspentOutput>): Boolean {
+            val outputSets = (ownOutputs.size downTo 0).map { ownOutputs.takeLast(it) }
+            // Tried last: on a fee tie the candidate without a new output must stay the winner.
+            val newChange = if (coins.isEmpty()) emptyList() else listOf(listOf(changePlaceholder))
 
+            val candidates = (outputSets + newChange).mapNotNull {
+                candidate(original, coins, fixedOutputs, it, requiredFee)
+            }
+            cheapest = (listOfNotNull(cheapest) + candidates).minByOrNull { it.fee }
 
-        return optimalReplacement?.let { (inputs, outputs, _) ->
-            val mutableTransaction = MutableTransaction()
-            mutableTransaction.transaction.version = transactionVersion
-            setInputs(
-                mutableTransaction = mutableTransaction,
-                originalInputs = originalFullInfo.inputs,
-                additionalInputs = inputs
-            )
-            setOutputs(
-                mutableTransaction = mutableTransaction,
-                outputs = outputs
-            )
-            mutableTransaction
+            return candidates.any { it.outputs.isNotEmpty() }
         }
     }
+
+    private fun speedUpReplacement(original: OriginalTransaction, type: ReplacementType.SpeedUp): MutableTransaction? {
+        // Such an output can depend on data a rebuilt transaction loses, as a Litecoin MWEB peg-in does.
+        if (original.info.outputs.any { it.scriptType == ScriptType.UNKNOWN }) return null
+
+        // If an output has a pluginId, it most probably has a time-locked value and it shouldn't be altered.
+        val (myOutputs, foreignOutputs) = original.info.outputs.partition { it.publicKeyPath != null && it.pluginId == null }
+        val sortedOutputs = myOutputs.sortedWith(compareBy({ !it.changeOutput }, { it.value }))
+        // Sent to ourselves: the largest own output is the payment, a memo next to it is not a recipient.
+        val ownPayment = if (foreignOutputs.all { it.scriptType == ScriptType.NULL_DATA }) sortedOutputs.takeLast(1) else emptyList()
+        val fixedOutputs = foreignOutputs + ownPayment
+        // The minimum rate comes from the original size: asked for it, a larger replacement owes only what nodes require.
+        val requestedRate = type.feeRate.takeIf { it > minSpeedUpFeeRate(original) } ?: FeeRate.ZERO
+        val requiredFee = RequiredFee(original, requestedRate)
+
+        val cheapest = SpeedUpSearch(
+            original = original,
+            fixedOutputs = fixedOutputs,
+            ownOutputs = sortedOutputs.dropLast(ownPayment.size),
+            requiredFee = requiredFee
+        ).findCheapest()
+
+        val mutableTransaction = when {
+            cheapest != null -> {
+                val ownOutputs = cheapest.outputs.map { if (it.publicKeyPath == null) newChangeOutput(it.value) else it }
+                mutableTransaction(original, cheapest.utxo, fixedOutputs + ownOutputs)
+            }
+            type.reduceRecipient -> reducedRecipient(original, requiredFee)?.let {
+                mutableTransaction(original, emptyList(), listOf(it))
+            }
+            else -> null
+        }
+
+        return mutableTransaction?.also { lockTimeSetter.setLockTime(it) }
+    }
+
+    private fun reducedRecipient(original: OriginalTransaction, requiredFee: RequiredFee): TransactionOutput? {
+        val outputs = original.info.outputs
+        val recipient = outputs.singleOrNull { it.publicKeyPath == null } ?: return null
+        if (outputs.any { it.pluginId != null || it.scriptType == ScriptType.NULL_DATA }) return null
+
+        val size = sizeCalculator.transactionSize(previousOutputs = original.utxo, outputs = listOf(recipient))
+        val value = original.utxo.sumOf { it.value } - requiredFee.forSize(size)
+        if (value < dustCalculator.dust(recipient.scriptType)) return null
+
+        return TransactionOutput(recipient).apply { this.value = value }
+    }
+
+    private fun cancelReplacement(original: OriginalTransaction, type: ReplacementType.Cancel): MutableTransaction? {
+        val value = original.utxo.sumOf { it.value } - type.minFee
+        if (value < dustCalculator.dust(type.address.scriptType)) return null
+
+        val utxo = confirmedUtxoByValue()
+        val outputs = listOf(ownOutput(value, type.address, type.publicKey))
+        val requiredFee = RequiredFee(original, minFee = type.minFee)
+
+        return (0..utxo.size)
+            .mapNotNull { candidate(original, utxo.take(it), emptyList(), outputs, requiredFee) }
+            .minByOrNull { it.fee }
+            ?.let { mutableTransaction(original, it.utxo, it.outputs) }
+    }
+
+    private fun originalTransaction(info: FullTransactionInfo): OriginalTransaction {
+        check(info.block == null) { throw BuildError.InvalidTransaction("Transaction already in block") }
+        check(info.metadata.type != TransactionType.Incoming) { throw BuildError.InvalidTransaction("Can replace only outgoing transaction") }
+
+        val fee = info.metadata.fee ?: throw BuildError.InvalidTransaction("No fee for original transaction")
+
+        val utxo = info.inputs.mapNotNull { it.previousOutput }
+        check(info.inputs.size == utxo.size) { throw BuildError.NoPreviousOutput }
+
+        val size = sizeCalculator.transactionSize(previousOutputs = utxo, outputs = info.outputs)
+
+        return OriginalTransaction(
+            info = info,
+            utxo = utxo,
+            size = size,
+            feeRate = originalFeeRate(fee, size, utxo),
+            replaced = storage.getDescendantTransactionsFullInfo(info.header.hash)
+        )
+    }
+
+    private fun isAlreadyReplaced(original: OriginalTransaction) =
+        original.replaced.any { it.header.conflictingTxHash != null } ||
+                conflictsResolver.isTransactionReplaced(original.info.fullTransaction)
+
+    private fun replaceableTransaction(transactionHash: String): OriginalTransaction {
+        val info = storage.getFullTransactionInfo(transactionHash.toReversedByteArray())
+            ?: throw BuildError.InvalidTransaction("No FullTransactionInfo")
+        val original = originalTransaction(info)
+
+        check(info.inputs.any { it.input.rbfEnabled }) { throw BuildError.RbfNotEnabled }
+        check(!isAlreadyReplaced(original)) { throw BuildError.InvalidTransaction("Already replaced") }
+
+        return original
+    }
+
+    /** The lowest rate worth asking for; whether the wallet can pay it is known only after building. */
+    fun minSpeedUpFeeRate(transactionHash: String): FeeRate =
+        minSpeedUpFeeRate(replaceableTransaction(transactionHash))
+
+    private fun minSpeedUpFeeRate(original: OriginalTransaction) = maxOf(
+        original.feeRate + incrementalRelayFeeRate,
+        FeeRate.reaching(minReplacementFee(original, original.size), original.size)
+    )
 
     fun replacementTransaction(
         transactionHash: String,
-        minFee: Long,
         type: ReplacementType
     ): Triple<MutableTransaction, FullTransactionInfo, List<String>> {
-        val originalFullInfo = storage.getFullTransactionInfo(transactionHash.toReversedByteArray())
-            ?: throw BuildError.InvalidTransaction("No FullTransactionInfo")
-        check(originalFullInfo.block == null) { throw BuildError.InvalidTransaction("Transaction already in block") }
-
-        val originalFee = originalFullInfo.metadata.fee
-        checkNotNull(originalFee) { throw BuildError.InvalidTransaction("No fee for original transaction") }
-
-        check(originalFullInfo.metadata.type != TransactionType.Incoming) { throw BuildError.InvalidTransaction("Can replace only outgoing transaction") }
-
-        val fixedUtxo = originalFullInfo.inputs.mapNotNull { it.previousOutput }
-
-        check(originalFullInfo.inputs.size == fixedUtxo.size) { throw BuildError.NoPreviousOutput }
-
-        check(originalFullInfo.inputs.any { it.input.rbfEnabled }) { throw BuildError.RbfNotEnabled }
-
-        val originalSize = sizeCalculator.transactionSize(previousOutputs = fixedUtxo, outputs = originalFullInfo.outputs)
-
-        val originalFeeRate = (originalFee / originalSize).toInt()
-        val descendantTransactions = storage.getDescendantTransactionsFullInfo(transactionHash.toReversedByteArray())
-        val absoluteFee = descendantTransactions.sumOf { it.metadata.fee ?: 0 }
-
-        check(
-            descendantTransactions.all { it.header.conflictingTxHash == null } &&
-                    !conflictsResolver.isTransactionReplaced(originalFullInfo.fullTransaction)
-        ) {
-            throw BuildError.InvalidTransaction("Already replaced")
-        }
-
-        check(absoluteFee <= minFee) { throw BuildError.FeeTooLow }
+        val original = replaceableTransaction(transactionHash)
 
         val mutableTransaction = when (type) {
-            ReplacementType.SpeedUp -> speedUpReplacement(
-                originalFullInfo,
-                minFee,
-                originalFeeRate,
-                fixedUtxo
-            )
-            is ReplacementType.Cancel -> cancelReplacement(
-                originalFullInfo,
-                minFee,
-                originalFeeRate,
-                fixedUtxo,
-                type.address,
-                type.publicKey
-            )
+            is ReplacementType.SpeedUp -> speedUpReplacement(original, type)
+            is ReplacementType.Cancel -> {
+                check(minReplacementFee(original, original.size) <= type.minFee) { throw BuildError.FeeTooLow }
+                cancelReplacement(original, type)
+            }
         }
 
         checkNotNull(mutableTransaction) { throw BuildError.UnableToReplace }
@@ -334,78 +375,28 @@ class ReplacementTransactionBuilder(
                 metadata = metadata,
                 transactionSerializer
             ),
-            descendantTransactions.map { it.metadata.transactionHash.toReversedHex() }
+            original.replaced.map { it.metadata.transactionHash.toReversedHex() }
         )
     }
 
-    fun replacementInfo(
-        transactionHash: String,
-        type: ReplacementType
-    ): ReplacementTransactionInfo? {
-        val originalFullInfo = storage.getFullTransactionInfo(transactionHash.toReversedByteArray()) ?: return null
-        check(originalFullInfo.block == null) { throw BuildError.InvalidTransaction("Transaction already in block") }
-        check(originalFullInfo.metadata.type != TransactionType.Incoming) { throw BuildError.InvalidTransaction("Can replace only outgoing transaction") }
+    fun cancelInfo(transactionHash: String, address: Address): ReplacementTransactionInfo? {
+        val info = storage.getFullTransactionInfo(transactionHash.toReversedByteArray()) ?: return null
+        val original = originalTransaction(info)
+        if (isAlreadyReplaced(original)) return null
 
-        val originalFee = originalFullInfo.metadata.fee
-        checkNotNull(originalFee) { throw BuildError.InvalidTransaction("No fee for original transaction") }
+        val dustValue = dustCalculator.dust(address.scriptType).toLong()
+        val dustOutput = TransactionOutput(value = dustValue, index = 0, address = address)
 
-        val fixedUtxo = originalFullInfo.inputs.mapNotNull { it.previousOutput }
-        check(originalFullInfo.inputs.size == fixedUtxo.size) { throw BuildError.NoPreviousOutput }
+        val minFeeAmount = minReplacementFee(original, original.size)
+        val maxFeeAmount = original.utxo.sumOf { it.value } - dustValue + confirmedUtxoByValue().sumOf { it.output.value }
 
-        val descendantTransactions = storage.getDescendantTransactionsFullInfo(transactionHash.toReversedByteArray())
-        val absoluteFee = descendantTransactions.sumOf { it.metadata.fee ?: 0 }
-
-        check(
-            descendantTransactions.all { it.header.conflictingTxHash == null } &&
-                    !conflictsResolver.isTransactionReplaced(originalFullInfo.fullTransaction)
-        ) {
-            return null
-        }
-
-        val replacementTxMinSize: Long
-        val removableOutputsValue: Long
-
-        when (type) {
-            ReplacementType.SpeedUp -> {
-                var fixedOutputs = originalFullInfo.outputs.filter { it.publicKeyPath == null || it.pluginId != null }
-                val myOutputs = originalFullInfo.outputs.filter { it.publicKeyPath != null && it.pluginId == null }
-                val myChangeOutputs = myOutputs.filter { it.changeOutput }.sortedBy { it.value }
-                val myExternalOutputs = myOutputs.filter { !it.changeOutput }.sortedBy { it.value }
-
-                var sortedOutputs = myChangeOutputs + myExternalOutputs
-                if (fixedOutputs.isEmpty() && sortedOutputs.isNotEmpty()) {
-                    fixedOutputs = listOf(sortedOutputs.last())
-                    sortedOutputs = sortedOutputs.dropLast(1)
-                }
-
-                replacementTxMinSize = sizeCalculator.transactionSize(fixedUtxo, fixedOutputs)
-                removableOutputsValue = sortedOutputs.sumOf { it.value }
-            }
-
-            is ReplacementType.Cancel -> {
-                val dustValue = dustCalculator.dust(type.address.scriptType).toLong()
-                val fixedOutputs = listOf(
-                    TransactionOutput(
-                        value = dustValue,
-                        index = 0,
-                        script = type.address.lockingScript,
-                        type = type.address.scriptType,
-                        address = type.address.stringValue,
-                        lockingScriptPayload = type.address.lockingScriptPayload
-                    )
-                )
-                replacementTxMinSize = sizeCalculator.transactionSize(fixedUtxo, fixedOutputs)
-                removableOutputsValue = originalFullInfo.outputs.sumOf { it.value } - dustValue
-            }
-        }
-
-        val confirmedUtxoTotalValue = unspentOutputProvider.getConfirmedSpendableUtxo(UtxoFilters()).sumOf { it.output.value }
-        val maxFeeAmount = originalFee + removableOutputsValue + confirmedUtxoTotalValue
-
-        return if (absoluteFee > maxFeeAmount) {
+        return if (minFeeAmount > maxFeeAmount) {
             null
         } else {
-            ReplacementTransactionInfo(replacementTxMinSize, LongRange(absoluteFee, maxFeeAmount))
+            ReplacementTransactionInfo(
+                replacementTxMinSize = sizeCalculator.transactionSize(original.utxo, listOf(dustOutput)),
+                feeRange = minFeeAmount..maxFeeAmount
+            )
         }
     }
 
@@ -415,5 +406,13 @@ class ReplacementTransactionBuilder(
         object FeeTooLow : BuildError()
         object RbfNotEnabled : BuildError()
         object UnableToReplace : BuildError()
+    }
+
+    private companion object {
+        const val RELATIVE_LOCK_DISABLED = 0x80000000L
+
+        // vbytes a signature can fall short of its estimate; witness bytes count as a quarter.
+        const val LEGACY_SIGNATURE_MARGIN = 4L
+        const val WITNESS_SIGNATURE_MARGIN = 1L
     }
 }

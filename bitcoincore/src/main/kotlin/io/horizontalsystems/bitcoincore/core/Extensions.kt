@@ -72,5 +72,6 @@ val ScriptType.purpose: Purpose?
 
         ScriptType.NULL_DATA,
         ScriptType.UNKNOWN,
-        ScriptType.P2PK -> null
+        ScriptType.P2PK,
+        ScriptType.P2MR -> null
     }

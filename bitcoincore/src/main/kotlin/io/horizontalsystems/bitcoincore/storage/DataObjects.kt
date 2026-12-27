@@ -65,6 +65,17 @@ open class FullTransaction(
         return inputs.any { it.address.isNullOrEmpty() }
     }
 
+    /**
+     * Earlier versions gave one API address to every input with the same sequence. Only the API leaves
+     * [TransactionInput.lockingScriptPayload] empty, so locally derived transactions are not suspected.
+     */
+    fun mayHaveMisattributedInputs(): Boolean {
+        if (inputs.none { it.lockingScriptPayload == null }) return false
+
+        val attributed = inputs.filterNot { it.address.isNullOrEmpty() }
+        return attributed.distinctBy { it.address to it.sequence }.size < attributed.size
+    }
+
 }
 
 class InputToSign(

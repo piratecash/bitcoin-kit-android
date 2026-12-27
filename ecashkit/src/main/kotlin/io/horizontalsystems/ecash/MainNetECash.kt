@@ -18,7 +18,7 @@ class MainNetECash : Network() {
     override val blockchairChainId: String = "ecash"
 
     override val maxBlockSize = 32 * 1024 * 1024
-    override val dustRelayTxFee = 1000 // https://github.com/Bitcoin-ABC/bitcoin-abc/blob/master/src/policy/policy.h#L78
+    override val dustRelayTxFee = 3000 // https://github.com/Bitcoin-ABC/bitcoin-abc/blob/master/src/policy/policy.h#L78
     override val sigHashForked = true
     override val sigHashValue = Sighash.FORKID or Sighash.ALL
 
@@ -38,4 +38,6 @@ class MainNetECash : Network() {
     override val chainIdentityAnchorHash: ByteArray = lastCheckpoint.block.headerHash
 
     override val logTag = "ECASH"
+
+    override val usesPlainBlockHeaders = true
 }

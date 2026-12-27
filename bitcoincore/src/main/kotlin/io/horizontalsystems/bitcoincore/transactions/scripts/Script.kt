@@ -12,6 +12,7 @@ enum class ScriptType(val value: Int) {
     P2WSH(5),     // pay to witness script hash
     P2WPKHSH(6),  // P2WPKH nested in P2SH
     P2TR(8),
+    P2MR(9),      // pay to Merkle root (BIP-360), SegWit v2
     NULL_DATA(7),
     UNKNOWN(0);
 
@@ -22,7 +23,7 @@ enum class ScriptType(val value: Int) {
     }
 
     val isWitness: Boolean
-        get() = this in arrayOf(P2WPKH, P2WSH, P2WPKHSH, P2TR)
+        get() = this in arrayOf(P2WPKH, P2WSH, P2WPKHSH, P2TR, P2MR)
 }
 
 class Script(bytes: ByteArray) {

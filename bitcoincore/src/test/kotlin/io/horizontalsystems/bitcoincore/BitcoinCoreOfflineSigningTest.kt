@@ -1,8 +1,9 @@
 package io.horizontalsystems.bitcoincore
 
-import com.nhaarman.mockitokotlin2.mock
-import com.nhaarman.mockitokotlin2.verify
-import com.nhaarman.mockitokotlin2.whenever
+import io.horizontalsystems.bitcoincore.models.FeeRate
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import io.horizontalsystems.bitcoincore.core.DataProvider
 import io.horizontalsystems.bitcoincore.core.IConnectionManager
 import io.horizontalsystems.bitcoincore.core.IPluginData
@@ -226,7 +227,7 @@ class BitcoinCoreOfflineSigningTest {
         const val TO_ADDRESS = "bc1qofflineaddress"
         const val MEMO = "offline memo"
         const val VALUE = 100_000L
-        const val FEE_RATE = 5
+        val FEE_RATE = FeeRate.perVByte(5)
         const val SENDER_PAY = true
         const val RBF_ENABLED = true
         const val CHANGE_TO_FIRST_INPUT = false

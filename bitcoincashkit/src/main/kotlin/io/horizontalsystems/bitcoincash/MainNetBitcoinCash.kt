@@ -18,7 +18,7 @@ class MainNetBitcoinCash(coinType: CoinType = CoinType.Type145) : Network() {
     override val blockchairChainId: String = "bitcoin-cash"
 
     override val maxBlockSize = 32 * 1024 * 1024
-    override val dustRelayTxFee = 1000 // https://github.com/Bitcoin-ABC/bitcoin-abc/blob/master/src/policy/policy.h#L78
+    override val dustRelayTxFee = 3000 // https://github.com/Bitcoin-ABC/bitcoin-abc/blob/master/src/policy/policy.h#L78
     override val sigHashForked = true
     override val sigHashValue = Sighash.FORKID or Sighash.ALL
 
@@ -37,4 +37,6 @@ class MainNetBitcoinCash(coinType: CoinType = CoinType.Type145) : Network() {
     }
 
     override val logTag = "BCASH"
+
+    override val usesPlainBlockHeaders = true
 }

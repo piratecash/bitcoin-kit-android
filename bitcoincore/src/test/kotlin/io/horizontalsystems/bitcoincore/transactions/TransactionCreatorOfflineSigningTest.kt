@@ -1,10 +1,11 @@
 package io.horizontalsystems.bitcoincore.transactions
 
-import com.nhaarman.mockitokotlin2.any
-import com.nhaarman.mockitokotlin2.mock
-import com.nhaarman.mockitokotlin2.never
-import com.nhaarman.mockitokotlin2.verify
-import com.nhaarman.mockitokotlin2.whenever
+import io.horizontalsystems.bitcoincore.models.FeeRate
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import io.horizontalsystems.bitcoincore.core.IPluginData
 import io.horizontalsystems.bitcoincore.io.BitcoinInputMarkable
 import io.horizontalsystems.bitcoincore.managers.BloomFilterManager
@@ -174,7 +175,7 @@ class TransactionCreatorOfflineSigningTest {
         const val TO_ADDRESS = "bc1qofflineaddress"
         const val MEMO = "offline memo"
         const val VALUE = 100_000L
-        const val FEE_RATE = 5
+        val FEE_RATE = FeeRate.perVByte(5)
         const val SENDER_PAY = true
         const val RBF_ENABLED = true
         const val CHANGE_TO_FIRST_INPUT = false

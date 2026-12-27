@@ -20,6 +20,9 @@ open class TransactionInfo {
     var conflictingTxHash: String? = null
     var rbfEnabled: Boolean = false
 
+    /** What was really paid, by the estimated size; null when the fee or an input value is unknown. */
+    var feeRate: FeeRate? = null
+
     val replaceable: Boolean
         get() = rbfEnabled && blockHeight == null && conflictingTxHash == null
 
@@ -36,7 +39,8 @@ open class TransactionInfo {
         timestamp: Long,
         status: TransactionStatus,
         conflictingTxHash: String? = null,
-        rbfEnabled: Boolean = false
+        rbfEnabled: Boolean = false,
+        feeRate: FeeRate? = null
     ) {
         this.uid = uid
         this.transactionHash = transactionHash
@@ -51,6 +55,7 @@ open class TransactionInfo {
         this.status = status
         this.conflictingTxHash = conflictingTxHash
         this.rbfEnabled = rbfEnabled
+        this.feeRate = feeRate
     }
 
     @Throws
@@ -82,6 +87,8 @@ open class TransactionInfo {
                     value = if (it.get("value")?.isNull == false) it.get("value")
                         ?.asLong() else null,
                     address = if (it.get("address")?.isNull == false) it.get("address")
+                        ?.asString() else null,
+                    spentOutput = if (it.get("spentOutput")?.isNull == false) it.get("spentOutput")
                         ?.asString() else null
                 )
 
@@ -139,6 +146,7 @@ open class TransactionInfo {
             inputObj.add("mine", input.mine)
             input.value?.let { inputObj.add("value", it) }
             inputObj.add("address", input.address)
+            input.spentOutput?.let { inputObj.add("spentOutput", it) }
             jsonArray.add(inputObj)
         }
         return jsonArray
@@ -184,7 +192,8 @@ enum class TransactionStatus(val code: Int) {
 data class TransactionInputInfo(
     val mine: Boolean,
     val value: Long? = null,
-    val address: String? = null
+    val address: String? = null,
+    val spentOutput: String? = null
 )
 
 data class TransactionOutputInfo(

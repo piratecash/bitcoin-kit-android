@@ -1,5 +1,7 @@
 package io.horizontalsystems.bitcoincore.core
 
+import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionMetadata
@@ -8,13 +10,15 @@ import io.horizontalsystems.bitcoincore.models.TransactionType
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
 import io.horizontalsystems.bitcoincore.storage.FullTransactionInfo
 import io.horizontalsystems.bitcoincore.storage.InputWithPreviousOutput
+import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
+import io.horizontalsystems.bitcoincore.transactions.scripts.OpCodes
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BaseTransactionInfoConverterTest {
-    private val converter = BaseTransactionInfoConverter(PluginManager())
+    private val converter = BaseTransactionInfoConverter(PluginManager(), TransactionSizeCalculator())
 
     @Test
     fun transactionInfo_unknownPreviousOutput_hidesInputAddress() {
@@ -97,9 +101,86 @@ class BaseTransactionInfoConverterTest {
         assertEquals(CASH_ADDRESS, info.inputs.single().address)
     }
 
+    @Test
+    fun transactionInfo_inputOfForeignOutput_fillsSpentOutput() {
+        val info = converter.transactionInfo(
+            fullTransactionInfo(
+                previousOutputScriptType = null,
+                previousOutputTxHash = byteArrayOf(0x0a, 0x0b),
+                previousOutputIndex = 7
+            )
+        )
+
+        assertEquals("0b0a:7", info.inputs.single().spentOutput)
+    }
+
+    @Test
+    fun transactionInfo_pushedMemo_returnsMemo() {
+        val memos = listOf(1, 75, 76, 80, 220).map { "a".repeat(it) } + "П".repeat(40) + "\uD83D\uDE00".repeat(20)
+
+        memos.forEach { memo ->
+            val script = OpCodes.nullData(memo.toByteArray(Charsets.UTF_8))
+
+            assertEquals(memo, memoOf(script))
+        }
+    }
+
+    @Test
+    fun transactionInfo_pushData1Memo_returnsWholeMemo() {
+        val script = ("6a4c4c" + "61".repeat(76)).hexToByteArray()
+
+        assertEquals("a".repeat(76), memoOf(script))
+    }
+
+    @Test
+    fun transactionInfo_hodlerNullData_returnsNullMemo() {
+        val script = ("6a51" + "020700" + "14" + "11".repeat(20)).hexToByteArray()
+
+        assertNull(memoOf(script))
+    }
+
+    @Test
+    fun transactionInfo_truncatedPushData1_returnsNullMemo() {
+        val script = ("6a4c50" + "61".repeat(10)).hexToByteArray()
+
+        assertNull(memoOf(script))
+    }
+
+    @Test
+    fun transactionInfo_feeAndInputsKnown_returnsPaidRate() {
+        val output = TransactionOutput(value = 100, index = 0, script = ByteArray(22), type = ScriptType.P2WPKH)
+
+        val info = converter.transactionInfo(fullTransactionInfo(ScriptType.P2WPKH, outputs = listOf(output), fee = 92))
+
+        // 92 sat for 110 vB.
+        assertEquals(FeeRate(837), info.feeRate)
+    }
+
+    @Test
+    fun transactionInfo_feeOrInputUnknown_returnsNoRate() {
+        assertNull(converter.transactionInfo(fullTransactionInfo(ScriptType.P2WPKH)).feeRate)
+        assertNull(converter.transactionInfo(fullTransactionInfo(null, fee = 92)).feeRate)
+    }
+
+    private fun memoOf(script: ByteArray): String? {
+        val output = TransactionOutput(
+            value = 0,
+            index = 0,
+            script = script,
+            type = ScriptType.NULL_DATA,
+            lockingScriptPayload = script
+        )
+
+        return converter.transactionInfo(fullTransactionInfo(null, outputs = listOf(output))).outputs.single().memo
+    }
+
     private fun fullTransactionInfo(
         previousOutputScriptType: ScriptType?,
-        inputAddress: String = SENDER_ADDRESS
+        inputAddress: String = SENDER_ADDRESS,
+        outputs: List<TransactionOutput> = emptyList(),
+        previousOutputTxHash: ByteArray = PREVIOUS_TRANSACTION_HASH,
+        previousOutputIndex: Long = 0,
+        fee: Long? = null
     ): FullTransactionInfo {
         val header = Transaction().apply {
             hash = TRANSACTION_HASH
@@ -107,8 +188,8 @@ class BaseTransactionInfoConverterTest {
             status = Transaction.Status.RELAYED
         }
         val input = TransactionInput(
-            previousOutputTxHash = PREVIOUS_TRANSACTION_HASH,
-            previousOutputIndex = 0,
+            previousOutputTxHash = previousOutputTxHash,
+            previousOutputIndex = previousOutputIndex,
             sequence = 0xffffffffL
         ).apply {
             transactionHash = TRANSACTION_HASH
@@ -126,13 +207,14 @@ class BaseTransactionInfoConverterTest {
         val metadata = TransactionMetadata(TRANSACTION_HASH).apply {
             amount = 100
             type = TransactionType.Incoming
+            this.fee = fee
         }
 
         return FullTransactionInfo(
             block = null,
             header = header,
             inputs = listOf(InputWithPreviousOutput(input, previousOutput)),
-            outputs = emptyList(),
+            outputs = outputs,
             metadata = metadata,
             transactionSerializer = BaseTransactionSerializer()
         )

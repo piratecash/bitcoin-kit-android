@@ -39,7 +39,7 @@ class CosantaTransactionInfoConverter(private val instantTransactionManager: Ins
                 txInfo.status,
                 txInfo.conflictingTxHash,
                 instantTransactionManager.isTransactionInstant(fullTransactionInfo.header.hash)
-        )
+        ).apply { feeRate = txInfo.feeRate }
     }
 
     private fun getInvalidTransactionInfo(

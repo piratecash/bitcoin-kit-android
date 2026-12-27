@@ -9,6 +9,7 @@ import io.horizontalsystems.bitcoincore.managers.SelectedUnspentOutputInfo
 import io.horizontalsystems.bitcoincore.managers.SendValueErrors
 import io.horizontalsystems.bitcoincore.managers.UnspentOutputQueue
 import io.horizontalsystems.bitcoincore.models.Address
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionInput
@@ -32,7 +33,7 @@ class InputSetter(
     fun setInputs(
         mutableTransaction: MutableTransaction,
         unspentOutput: UnspentOutput,
-        feeRate: Int,
+        feeRate: FeeRate,
         rbfEnabled: Boolean
     ) {
         if (unspentOutput.output.scriptType != ScriptType.P2SH) {
@@ -48,7 +49,7 @@ class InputSetter(
                 pluginDataOutputSize = 0
             )
 
-        val fee = transactionSize * feeRate
+        val fee = feeRate.fee(transactionSize)
         val value = unspentOutput.output.value
         if (value < fee) {
             throw TransactionBuilder.BuilderException.FeeMoreThanValue()
@@ -60,7 +61,7 @@ class InputSetter(
     @Throws(SendValueErrors::class)
     fun setInputs(
         mutableTransaction: MutableTransaction,
-        feeRate: Int,
+        feeRate: FeeRate,
         senderPay: Boolean,
         unspentOutputs: List<UnspentOutput>?,
         sortType: TransactionDataSortType,
@@ -74,7 +75,7 @@ class InputSetter(
                 value = mutableTransaction.recipientValue,
                 senderPay = senderPay,
                 memo = mutableTransaction.memo,
-                fee = feeRate,
+                feeRate = feeRate,
                 outputsLimit = null,
                 outputScriptType = mutableTransaction.recipientAddress.scriptType,
                 changeType = changeScriptType,  // Assuming changeScriptType is defined somewhere

@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoinkit
 
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.network.Network
 
 /**
@@ -20,6 +21,7 @@ class MainNet : Network() {
 
     override val maxBlockSize = 1_000_000
     override val dustRelayTxFee = 3000 // https://github.com/bitcoin/bitcoin/blob/c536dfbcb00fb15963bf5d507b7017c241718bf6/src/policy/policy.h#L50
+    override val incrementalRelayFeeRate = FeeRate(100) // https://github.com/bitcoin/bitcoin/blob/v30.0/src/policy/policy.h
 
     override var dnsSeeds = listOf(
         "x5.seed.bitcoin.sipa.be",             // Pieter Wuille
@@ -33,4 +35,8 @@ class MainNet : Network() {
     )
 
     override val logTag = "BTC"
+
+    override val usesPlainBlockHeaders = true
+
+    override val supportsV2Transport = true
 }
