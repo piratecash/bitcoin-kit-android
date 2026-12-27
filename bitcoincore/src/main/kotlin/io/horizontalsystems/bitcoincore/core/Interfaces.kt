@@ -316,6 +316,7 @@ interface IBlockSyncListener {
     fun onBlockSyncFinished()
     fun onCurrentBestBlockHeightUpdate(height: Int, maxBlockHeight: Int)
     fun onBlockForceAdded()
+    fun onAncestorRecovery()
 }
 
 interface IPrivateWallet {

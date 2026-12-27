@@ -181,7 +181,9 @@ class BlockSyncer(
 
         if (height != null) {
             // A recovered ancestor is a backfill below the tip, not sync progress
-            if (!recoveredAncestor) {
+            if (recoveredAncestor) {
+                listener?.onAncestorRecovery()
+            } else {
                 listener?.onBlockForceAdded()
             }
         } else {
@@ -300,6 +302,7 @@ class BlockSyncer(
 
     fun handleBlockHeaders(headers: Array<BlockHeader>) {
         val walk = headerWalk.get() ?: return
+        listener?.onAncestorRecovery()
 
         when (val result = walk.accept(headers)) {
             is AncestorHeaderWalk.Result.Continue -> Unit

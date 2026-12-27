@@ -290,4 +290,32 @@ class SyncManagerTest {
 
         assertEquals(BitcoinCore.KitState.Synced, syncManager.syncState)
     }
+
+    @Test
+    fun onAncestorRecovery_waitingForPeers_showsPlainSyncing() {
+        syncManager.onSyncSuccess()
+
+        syncManager.onAncestorRecovery()
+
+        assertEquals(BitcoinCore.KitState.Syncing(0.0), syncManager.syncState)
+    }
+
+    @Test
+    fun onAncestorRecovery_progressIsKnown_keepsProgress() {
+        syncManager.onCurrentBestBlockHeightUpdate(height = 40, maxBlockHeight = 100)
+
+        syncManager.onAncestorRecovery()
+
+        assertEquals(BitcoinCore.KitState.Syncing(0.4, maxBlockHeight = 100), syncManager.syncState)
+    }
+
+    @Test
+    fun onAncestorRecovery_stopped_keepsStoppedState() {
+        syncManager.onSyncSuccess()
+        syncManager.stop()
+
+        syncManager.onAncestorRecovery()
+
+        assertTrue(syncManager.syncState is BitcoinCore.KitState.NotSynced)
+    }
 }

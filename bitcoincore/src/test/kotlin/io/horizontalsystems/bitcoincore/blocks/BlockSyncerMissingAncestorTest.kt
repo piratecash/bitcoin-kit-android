@@ -97,6 +97,7 @@ class BlockSyncerMissingAncestorTest {
         assertArrayEquals(GREAT_GRANDPARENT_HASH, queued.headerHash)
         assertEquals(BOUNDARY_HEIGHT - 3, queued.height)
         verify(listener, never()).onBlockForceAdded()
+        verify(listener).onAncestorRecovery()
     }
 
     @Test

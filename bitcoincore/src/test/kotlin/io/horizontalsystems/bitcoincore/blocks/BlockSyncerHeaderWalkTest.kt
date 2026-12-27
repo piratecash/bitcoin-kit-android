@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.blocks
 
 import io.horizontalsystems.bitcoincore.blocks.validators.BlockValidatorException
+import io.horizontalsystems.bitcoincore.core.IBlockSyncListener
 import io.horizontalsystems.bitcoincore.core.IPublicKeyManager
 import io.horizontalsystems.bitcoincore.core.IStorage
 import io.horizontalsystems.bitcoincore.models.Block
@@ -84,6 +85,17 @@ class BlockSyncerHeaderWalkTest {
 
         assertNull(blockSyncer.pendingHeaderLocator())
         assertEquals(listOf(OTHER_HASH.toList()), blockSyncer.getBlockHashes(10).map { it.headerHash.toList() })
+    }
+
+    @Test
+    fun `handleBlockHeaders - headers arrive - recovery is reported`() {
+        val listener = mock<IBlockSyncListener>()
+        blockSyncer.listener = listener
+        startWalk()
+
+        blockSyncer.handleBlockHeaders(segment())
+
+        verify(listener).onAncestorRecovery()
     }
 
     @Test

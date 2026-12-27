@@ -250,6 +250,12 @@ class SyncManager(
         }
     }
 
+    override fun onAncestorRecovery() {
+        if (isWaitingForPeers) {
+            syncState = KitState.Syncing(0.0)
+        }
+    }
+
     override fun onBlockSyncFinished() {
         if (stopped) return
 
@@ -274,9 +280,11 @@ class SyncManager(
 
     override fun onPeerDisconnect(peer: Peer, e: Exception?) = updateWaitingForPeersCount()
 
+    private val isWaitingForPeers: Boolean
+        get() = (syncState as? KitState.Syncing)?.substatus is BitcoinCore.SyncSubstatus.WaitingForPeers
+
     private fun updateWaitingForPeersCount() {
-        val state = syncState
-        if (state is KitState.Syncing && state.substatus is BitcoinCore.SyncSubstatus.WaitingForPeers) {
+        if (isWaitingForPeers) {
             val connected = peerGroup.getPeerManager().connected().size
             syncState = KitState.Syncing(0.0, BitcoinCore.SyncSubstatus.WaitingForPeers(connected, peerSize))
         }
