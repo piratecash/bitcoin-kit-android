@@ -74,15 +74,39 @@ class BlockSyncerMissingAncestorTest {
     }
 
     @Test
-    fun `handleMerkleBlock - pending ancestor arrives - stops being requested and is not reported as sync progress`() {
+    fun `getBlockHashes - round skips waiting blocks - only blocks of known height go with the ancestor`() {
+        whenever(storage.getBlockHashesSortedBySequenceAndHeight(any()))
+            .thenReturn(listOf(BlockHash(OTHER_HASH, 0), BlockHash(API_HASH, BOUNDARY_HEIGHT + 5)))
         givenStoredParent(previousBlockHash = GRANDPARENT_HASH)
         connectFailing()
-        whenever(blockchain.forceAdd(any(), any())).thenReturn(block(BOUNDARY_HEIGHT - 2, GRANDPARENT_HASH, byteArrayOf(7)))
+        blockSyncer.getOrphanParents()
 
-        blockSyncer.handleMerkleBlock(merkleBlock(GRANDPARENT_HASH, height = BOUNDARY_HEIGHT - 2), MAX_BLOCK_HEIGHT)
+        val hashes = blockSyncer.getBlockHashes(10)
+
+        assertEquals(listOf(GRANDPARENT_HASH.toList(), API_HASH.toList()), hashes.map { it.headerHash.toList() })
+    }
+
+    @Test
+    fun `handleMerkleBlock - pending ancestor arrives - its parent is requested next without sync progress`() {
+        givenStoredParent(previousBlockHash = GRANDPARENT_HASH)
+        connectFailing()
+
+        deliverGrandparent()
+
+        val queued = blockSyncer.getBlockHashes(10).first()
+        assertArrayEquals(GREAT_GRANDPARENT_HASH, queued.headerHash)
+        assertEquals(BOUNDARY_HEIGHT - 3, queued.height)
+        verify(listener, never()).onBlockForceAdded()
+    }
+
+    @Test
+    fun `handleMerkleBlock - last missing ancestor arrives - stored hashes are requested again`() {
+        givenStoredParent(previousBlockHash = GRANDPARENT_HASH, missingHeight = BOUNDARY_HEIGHT - 2)
+        connectFailing()
+
+        deliverGrandparent()
 
         assertEquals(listOf(OTHER_HASH.toList()), blockSyncer.getBlockHashes(10).map { it.headerHash.toList() })
-        verify(listener, never()).onBlockForceAdded()
     }
 
     @Test
@@ -156,9 +180,15 @@ class BlockSyncerMissingAncestorTest {
         assertEquals(listOf(OTHER_HASH.toList()), blockSyncer.getBlockHashes(10).map { it.headerHash.toList() })
     }
 
-    private fun givenStoredParent(previousBlockHash: ByteArray) {
+    private fun givenStoredParent(previousBlockHash: ByteArray, missingHeight: Int = MISSING_HEIGHT) {
         whenever(storage.getBlock(PARENT_HASH)).thenReturn(block(BOUNDARY_HEIGHT - 1, PARENT_HASH, previousBlockHash))
-        whenever(blockchain.connect(any())).thenThrow(BlockValidatorException.NoCheckpointBlock(MISSING_HEIGHT))
+        whenever(blockchain.connect(any())).thenThrow(BlockValidatorException.NoCheckpointBlock(missingHeight))
+    }
+
+    private fun deliverGrandparent() {
+        val height = BOUNDARY_HEIGHT - 2
+        whenever(blockchain.forceAdd(any(), any())).thenReturn(block(height, GRANDPARENT_HASH, GREAT_GRANDPARENT_HASH))
+        blockSyncer.handleMerkleBlock(merkleBlock(GRANDPARENT_HASH, height), MAX_BLOCK_HEIGHT)
     }
 
     private fun connectFailing() {
@@ -197,6 +227,7 @@ class BlockSyncerMissingAncestorTest {
         val GRANDPARENT_HASH = byteArrayOf(3)
         val GREAT_GRANDPARENT_HASH = byteArrayOf(4)
         val OTHER_HASH = byteArrayOf(5)
+        val API_HASH = byteArrayOf(8)
         const val CHECKPOINT_HEIGHT = 3000000
         val CHECKPOINT_HASH = byteArrayOf(6)
     }

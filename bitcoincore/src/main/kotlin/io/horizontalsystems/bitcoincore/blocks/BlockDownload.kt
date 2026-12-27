@@ -59,12 +59,11 @@ class BlockDownload(
 
     override fun handleInventoryItems(peer: Peer, inventoryItems: List<InventoryItem>) {
         val state = getPeerSyncState(peer)
-        if (state.synced && inventoryItems.any { it.type == InventoryItem.MSG_BLOCK }) {
-            state.synced = false
+        val acceptsNewBlocks = state.synced || blockSyncer.recoveringAncestors
+        if (acceptsNewBlocks && inventoryItems.any { it.type == InventoryItem.MSG_BLOCK }) {
+            markNotSynced(peer)
             state.blockHashesSynced = false
-            peer.synced = false
             peer.blockHashesSynced = false
-            syncedPeers.remove(peer)
             if (requestUnknownBlocks) {
                 blockSyncer.addBlockHashes(inventoryItems.filter { it.type == InventoryItem.MSG_BLOCK }
                     .map { it.hash })
@@ -153,6 +152,10 @@ class BlockDownload(
     override fun onPeerReady(peer: Peer) {
         if (peer == syncPeer) {
             downloadBlockchain()
+        } else if (syncPeer == null && blockSyncer.recoveringAncestors) {
+            // The gap showed up in blocks that arrived after the peer was marked synced
+            markNotSynced(peer)
+            assignNextSyncPeer()
         }
     }
 
@@ -222,15 +225,15 @@ class BlockDownload(
             }
 
             val blockHashes = blockSyncer.getBlockHashes(limit = 50)
-            if (blockHashes.isEmpty()) {
-                state.synced = syncBlockHashesIfNeeded(peer, state)
-                peer.synced = state.synced
-            } else {
+            if (blockHashes.isNotEmpty()) {
                 requestMerkleBlocks(peer, blockHashes)
-                syncBlockHashesIfNeeded(peer, state)
             }
-
-            requestAncestorHeaders(peer)
+            val blockHashesSynced = syncBlockHashesIfNeeded(peer, state)
+            val headersRequested = requestAncestorHeaders(peer)
+            if (blockHashes.isEmpty()) {
+                state.synced = blockHashesSynced && !headersRequested
+                peer.synced = state.synced
+            }
 
             if (state.synced) {
 
@@ -266,6 +269,12 @@ class BlockDownload(
         return false
     }
 
+    private fun markNotSynced(peer: Peer) {
+        getPeerSyncState(peer).synced = false
+        peer.synced = false
+        syncedPeers.remove(peer)
+    }
+
     private fun markBlockHashesSynced(peer: Peer) {
         getPeerSyncState(peer).blockHashesSynced = true
         peer.blockHashesSynced = true
@@ -286,14 +295,15 @@ class BlockDownload(
         peer.addTask(task)
     }
 
-    private fun requestAncestorHeaders(peer: Peer) {
-        if (headerTaskPending) return
+    private fun requestAncestorHeaders(peer: Peer): Boolean {
+        if (headerTaskPending) return false
 
-        val locator = blockSyncer.pendingHeaderLocator() ?: return
+        val locator = blockSyncer.pendingHeaderLocator() ?: return false
         val task = GetBlockHeadersTask(locator)
         task.owner = this
         headerTaskPending = true
         peer.addTask(task)
+        return true
     }
 
     /**

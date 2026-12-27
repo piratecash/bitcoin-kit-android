@@ -29,7 +29,7 @@ class BlockDownloadTest {
 
     @Before
     fun setup() {
-        blockSyncer = mock()
+        blockSyncer = mock { on { pendingHeaderLocator() } doReturn null }
         peerManager = mock()
         merkleBlockExtractor = mock()
         blockMessageExtractor = mock()

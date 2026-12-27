@@ -33,10 +33,16 @@ class BlockSyncer(
     private val sqliteMaxVariableNumber = 999
     private val maxWalkAnchors = 10
 
-    private val missingAncestors = ConcurrentHashMap<Int, BlockHash>()
+    private val missingAncestors = ConcurrentHashMap<Int, MissingAncestor>()
 
     private val headerWalk = AtomicReference<AncestorHeaderWalk?>(null)
     private val headerWalkAbandoned = AtomicBoolean(false)
+
+    @Volatile
+    private var waitingBlocksSkipped = false
+
+    val recoveringAncestors: Boolean
+        get() = headerWalk.get() != null || missingAncestors.isNotEmpty()
 
     val localDownloadedBestBlockHeight: Int
         get() = storage.lastBlock()?.height ?: 0
@@ -83,10 +89,18 @@ class BlockSyncer(
     }
 
     fun getBlockHashes(limit: Int): List<BlockHash> {
-        return missingAncestors.values.toList() + storage.getBlockHashesSortedBySequenceAndHeight(limit)
+        val blockHashes = storage.getBlockHashesSortedBySequenceAndHeight(limit)
+            // Only a block of known height connects without the ancestors being recovered
+            .filter { !waitingBlocksSkipped || it.height > 0 }
+
+        return missingAncestors.values.map { it.request } + blockHashes
     }
 
     fun getOrphanParents(): List<BlockHash> {
+        // Blocks above the gap would fail on it again, so every round would download them anew
+        waitingBlocksSkipped = recoveringAncestors
+        if (waitingBlocksSkipped) return emptyList()
+
         return storage.getOrphanBlocks()
             .distinctBy { it.previousBlockHash.contentHashCode() }
             .map {
@@ -146,7 +160,7 @@ class BlockSyncer(
             null -> connectOrQueueMissingAncestor(merkleBlock)
             else -> blockchain.forceAdd(merkleBlock, height)
         }
-        val recoveredAncestor = height != null && consumeMissingAncestor(merkleBlock.blockHash, height)
+        val recoveredAncestor = height != null && consumeMissingAncestor(block, height)
 
         try {
             transactionProcessor.processReceived(
@@ -160,7 +174,8 @@ class BlockSyncer(
 
         if (state.iterationHasPartialBlocks) {
             storage.setBlockPartial(block.headerHash)
-        } else {
+        } else if (recursionDepth == 0) {
+            // A saved orphan has no transactions, so its queued hash stays until the block itself arrives
             storage.deleteBlockHash(block.headerHash)
         }
 
@@ -173,7 +188,10 @@ class BlockSyncer(
             listener?.onCurrentBestBlockHeightUpdate(block.height, maxBlockHeight)
         }
 
-        checkParentsForOrphans(block, maxBlockHeight, recursionDepth)
+        // For the same reason a saved orphan connects only in a round that downloads its block again
+        if (!waitingBlocksSkipped) {
+            checkParentsForOrphans(block, maxBlockHeight, recursionDepth)
+        }
     }
 
     private fun connectOrQueueMissingAncestor(merkleBlock: MerkleBlock): Block {
@@ -217,7 +235,8 @@ class BlockSyncer(
             }
         }
 
-        return queueAncestor(cursor)
+        queueAncestor(cursor, missingHeight)
+        return true
     }
 
     /**
@@ -226,7 +245,13 @@ class BlockSyncer(
      * chain being validated: a retained fork row at the same height is never an ancestor.
      */
     private fun findMissingAncestor(merkleBlock: MerkleBlock, missingHeight: Int): Block? {
-        var cursor = storage.getBlock(merkleBlock.header.previousBlockHeaderHash) ?: return null
+        val parent = storage.getBlock(merkleBlock.header.previousBlockHeaderHash) ?: return null
+
+        return findMissingAncestor(parent, missingHeight)
+    }
+
+    private fun findMissingAncestor(descendant: Block, missingHeight: Int): Block? {
+        var cursor = descendant
 
         while (cursor.height > missingHeight) {
             if (cursor.previousBlockHash.isEmpty()) return cursor
@@ -237,22 +262,15 @@ class BlockSyncer(
         return null
     }
 
-    private fun enqueueMissingAncestor(merkleBlock: MerkleBlock, missingHeight: Int): Boolean {
-        val cursor = findMissingAncestor(merkleBlock, missingHeight) ?: return false
-
-        return queueAncestor(cursor)
-    }
-
-    private fun queueAncestor(cursor: Block): Boolean {
-        val target = if (cursor.previousBlockHash.isEmpty()) {
-            // API placeholder knows no parent: repair it first, the descent resumes next round
+    private fun queueAncestor(cursor: Block, missingHeight: Int) {
+        val request = if (cursor.previousBlockHash.isEmpty()) {
+            // API placeholder knows no parent: repair it first, the descent resumes from it
             BlockHash(cursor.headerHash, cursor.height)
         } else {
             BlockHash(cursor.previousBlockHash, cursor.height - 1)
         }
 
-        missingAncestors[target.height] = target
-        return true
+        missingAncestors[request.height] = MissingAncestor(request, missingHeight)
     }
 
     /**
@@ -289,7 +307,8 @@ class BlockSyncer(
             is AncestorHeaderWalk.Result.Abort ->
                 if (headerWalk.compareAndSet(walk, null)) {
                     headerWalkAbandoned.set(true)
-                    enqueueMissingAncestor(walk.merkleBlock, walk.targetHeight)
+                    findMissingAncestor(walk.merkleBlock, walk.targetHeight)
+                        ?.let { queueAncestor(it, walk.targetHeight) }
                 }
 
             is AncestorHeaderWalk.Result.Resolved ->
@@ -314,11 +333,12 @@ class BlockSyncer(
         }
     }
 
-    private fun consumeMissingAncestor(headerHash: ByteArray, height: Int): Boolean {
+    private fun consumeMissingAncestor(block: Block, height: Int): Boolean {
         val pending = missingAncestors[height] ?: return false
-        if (!pending.headerHash.contentEquals(headerHash)) return false
+        if (!pending.request.headerHash.contentEquals(block.headerHash)) return false
 
-        missingAncestors.remove(height)
+        findMissingAncestor(block, pending.missingHeight)?.let { queueAncestor(it, pending.missingHeight) }
+        missingAncestors.remove(height, pending)
         return true
     }
 
@@ -377,5 +397,7 @@ class BlockSyncer(
     }
 
     class State(var iterationHasPartialBlocks: Boolean = false)
+
+    private class MissingAncestor(val request: BlockHash, val missingHeight: Int)
 
 }
