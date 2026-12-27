@@ -349,7 +349,7 @@ class BitcoinCoreBuilder {
         val pluginManager = PluginManager()
         plugins.forEach { pluginManager.addPlugin(it) }
 
-        transactionInfoConverter.baseConverter = BaseTransactionInfoConverter(pluginManager)
+        transactionInfoConverter.baseConverter = BaseTransactionInfoConverter(pluginManager, TransactionSizeCalculator())
 
         val unspentOutputProvider =
             UnspentOutputProvider(storage, confirmationsThreshold, pluginManager, instantChecker)
@@ -718,6 +718,7 @@ class BitcoinCoreBuilder {
                 transactionVersion = network.transactionVersion,
                 addressConverter = addressConverter,
                 changeScriptType = purpose.scriptType,
+                incrementalRelayFeeRate = network.incrementalRelayFeeRate,
             )
         }
 

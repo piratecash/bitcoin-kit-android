@@ -593,7 +593,8 @@ open class Storage(protected open val store: CoreDatabase) : IStorage {
             list.addAll(descendantTxs)
         }
 
-        return list
+        // A child that spends several of these outputs is reached once per output.
+        return list.distinctBy { it.header.hash.toHexString() }
     }
 
     override fun getDescendantTransactions(txHash: ByteArray): List<Transaction> {

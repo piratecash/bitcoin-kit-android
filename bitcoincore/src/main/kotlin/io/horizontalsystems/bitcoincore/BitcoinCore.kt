@@ -32,6 +32,7 @@ import io.horizontalsystems.bitcoincore.models.BalanceInfo
 import io.horizontalsystems.bitcoincore.models.BitcoinPaymentData
 import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
 import io.horizontalsystems.bitcoincore.models.BlockInfo
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastResult
 import io.horizontalsystems.bitcoincore.models.Transaction
@@ -313,7 +314,7 @@ class BitcoinCore(
         address: String? = null,
         memo: String?,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         unspentOutputs: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData>,
         changeToFirstInput: Boolean,
@@ -338,7 +339,7 @@ class BitcoinCore(
         memo: String?,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData>,
@@ -367,7 +368,7 @@ class BitcoinCore(
         memo: String?,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData>,
@@ -397,7 +398,7 @@ class BitcoinCore(
         scriptType: ScriptType,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>?,
         rbfEnabled: Boolean,
@@ -421,7 +422,7 @@ class BitcoinCore(
         ) ?: throw CoreError.ReadOnlyCore
     }
 
-    suspend fun redeem(unspentOutput: UnspentOutput, address: String, memo: String?, feeRate: Int, sortType: TransactionDataSortType, rbfEnabled: Boolean): FullTransaction {
+    suspend fun redeem(unspentOutput: UnspentOutput, address: String, memo: String?, feeRate: FeeRate, sortType: TransactionDataSortType, rbfEnabled: Boolean): FullTransaction {
         return transactionCreator?.create(unspentOutput, address, memo, feeRate, sortType, rbfEnabled) ?: throw CoreError.ReadOnlyCore
     }
 
@@ -658,7 +659,7 @@ class BitcoinCore(
     fun maximumSpendableValue(
         address: String?,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         unspentOutputInfos: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData>,
         changeToFirstInput: Boolean,
@@ -729,17 +730,12 @@ class BitcoinCore(
 
     fun replacementTransaction(
         transactionHash: String,
-        minFee: Long,
         type: ReplacementType
     ): ReplacementTransaction {
         val replacementTransactionBuilder = this.replacementTransactionBuilder ?: throw CoreError.ReadOnlyCore
 
         val (mutableTransaction, fullInfo, descendantTransactionHashes) =
-            replacementTransactionBuilder.replacementTransaction(
-                transactionHash,
-                minFee,
-                type
-            )
+            replacementTransactionBuilder.replacementTransaction(transactionHash, type)
         val info = dataProvider.transactionInfo(fullInfo)
         return ReplacementTransaction(mutableTransaction, info, descendantTransactionHashes)
     }
@@ -750,11 +746,14 @@ class BitcoinCore(
         return transactionCreator.create(replacementTransaction.mutableTransaction)
     }
 
-    fun replacementTransactionInfo(
-        transactionHash: String,
-        type: ReplacementType
-    ): ReplacementTransactionInfo? {
-        return replacementTransactionBuilder?.replacementInfo(transactionHash, type)
+    fun minSpeedUpFeeRate(transactionHash: String): FeeRate {
+        val replacementTransactionBuilder = this.replacementTransactionBuilder ?: throw CoreError.ReadOnlyCore
+
+        return replacementTransactionBuilder.minSpeedUpFeeRate(transactionHash)
+    }
+
+    fun cancelTransactionInfo(transactionHash: String, address: Address): ReplacementTransactionInfo? {
+        return replacementTransactionBuilder?.cancelInfo(transactionHash, address)
     }
 
     sealed class SyncSubstatus {

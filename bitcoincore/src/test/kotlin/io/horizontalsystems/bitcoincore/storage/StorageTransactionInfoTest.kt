@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionFilterType
+import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionMetadata
 import io.horizontalsystems.bitcoincore.models.TransactionType
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
@@ -85,6 +86,19 @@ class StorageTransactionInfoTest {
         assertEquals(0L, info.metadata.amount)
         assertEquals(TransactionType.Incoming, info.metadata.type)
         assertNull(info.metadata.fee)
+    }
+
+    @Test
+    fun getDescendantTransactionsFullInfo_childSpendsTwoOutputs_returnsItOnce() {
+        val parent = insertTransaction(hash = byteArrayOf(1))
+        val child = insertTransaction(hash = byteArrayOf(2))
+        listOf(0L, 1L).forEach { index ->
+            database.input.insert(TransactionInput(parent.hash, index, sequence = 0).apply { transactionHash = child.hash })
+        }
+
+        val hashes = storage.getDescendantTransactionsFullInfo(parent.hash).map { it.header.hash.toList() }
+
+        assertEquals(listOf(parent.hash.toList(), child.hash.toList()), hashes)
     }
 
     @Test

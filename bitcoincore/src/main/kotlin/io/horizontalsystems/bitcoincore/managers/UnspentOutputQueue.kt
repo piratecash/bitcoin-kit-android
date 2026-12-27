@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.managers
 
 import io.horizontalsystems.bitcoincore.DustCalculator
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
@@ -8,7 +9,7 @@ import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 class UnspentOutputQueue(
     private val parameters: Parameters,
     private val sizeCalculator: TransactionSizeCalculator,
-    dustCalculator: DustCalculator,
+    private val dustCalculator: DustCalculator,
 ) {
     private val changeType: ScriptType
         get() {
@@ -53,26 +54,27 @@ class UnspentOutputQueue(
             throw SendValueErrors.EmptyOutputs
         }
 
-        val feeWithoutChange = calculateFeeWithoutChange()
+        val sizeWithoutChange = sizeWithoutChange()
+        val feeWithoutChange = parameters.feeRate.fee(sizeWithoutChange)
         val (receiveValue, remainder) = calculateSendValues(feeWithoutChange)
 
-        val changeFee = sizeCalculator.outputSize(changeType) * parameters.fee
-        val actualRemainder = remainder - changeFee
+        val feeWithChange = parameters.feeRate.fee(sizeWithoutChange + sizeCalculator.outputSize(changeType))
+        val actualRemainder = remainder - (feeWithChange - feeWithoutChange)
 
-        return if (actualRemainder <= recipientOutputDust) {
+        return if (actualRemainder <= dustCalculator.dust(changeType)) {
             SelectedUnspentOutputInfo(selectedOutputs, receiveValue, null)
         } else {
             SelectedUnspentOutputInfo(selectedOutputs, receiveValue, actualRemainder)
         }
     }
 
-    private fun calculateFeeWithoutChange(): Long =
+    private fun sizeWithoutChange(): Long =
         sizeCalculator.transactionSize(
             previousOutputs = selectedOutputs.map { it.output },
             outputs = listOf(parameters.outputScriptType),
             memo = parameters.memo,
             pluginDataOutputSize = parameters.pluginDataOutputSize
-        ) * parameters.fee
+        )
 
     @Throws(SendValueErrors::class)
     private fun calculateSendValues(feeWithoutChange: Long): Pair<Long, Long> {
@@ -95,7 +97,7 @@ class UnspentOutputQueue(
         val value: Long,
         val senderPay: Boolean,
         val memo: String?,
-        val fee: Int,
+        val feeRate: FeeRate,
         val outputsLimit: Int?,
         val outputScriptType: ScriptType,
         val changeType: ScriptType,

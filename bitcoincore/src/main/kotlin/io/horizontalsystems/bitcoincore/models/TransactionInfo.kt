@@ -20,6 +20,9 @@ open class TransactionInfo {
     var conflictingTxHash: String? = null
     var rbfEnabled: Boolean = false
 
+    /** What was really paid, by the estimated size; null when the fee or an input value is unknown. */
+    var feeRate: FeeRate? = null
+
     val replaceable: Boolean
         get() = rbfEnabled && blockHeight == null && conflictingTxHash == null
 
@@ -36,7 +39,8 @@ open class TransactionInfo {
         timestamp: Long,
         status: TransactionStatus,
         conflictingTxHash: String? = null,
-        rbfEnabled: Boolean = false
+        rbfEnabled: Boolean = false,
+        feeRate: FeeRate? = null
     ) {
         this.uid = uid
         this.transactionHash = transactionHash
@@ -51,6 +55,7 @@ open class TransactionInfo {
         this.status = status
         this.conflictingTxHash = conflictingTxHash
         this.rbfEnabled = rbfEnabled
+        this.feeRate = feeRate
     }
 
     @Throws

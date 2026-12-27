@@ -7,6 +7,7 @@ import io.horizontalsystems.bitcoincore.BitcoinCore
 import io.horizontalsystems.bitcoincore.core.IPluginData
 import io.horizontalsystems.bitcoincore.models.BalanceInfo
 import io.horizontalsystems.bitcoincore.models.BlockInfo
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionFilterType
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
@@ -105,7 +106,7 @@ class DemoKit(
         value: Long,
         address: String?,
         source: LitecoinSendSource,
-        feeRate: Int,
+        feeRate: FeeRate,
         pluginData: Map<Byte, IPluginData>,
     ): Long = if (kit is LitecoinKit && address != null) {
         when (val info = kit.sendInfo(value, address, null, source, feeRate, null, pluginData, false, UtxoFilters())) {
@@ -129,7 +130,7 @@ class DemoKit(
         address: String,
         value: Long,
         source: LitecoinSendSource,
-        feeRate: Int,
+        feeRate: FeeRate,
         pluginData: Map<Byte, IPluginData>,
     ): SendOutcome = if (kit is LitecoinKit) {
         kit.send(
@@ -160,7 +161,7 @@ class DemoKit(
 
     fun maximumSpendableValue(
         address: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         pluginData: Map<Byte, IPluginData>,
     ): Long = kit.maximumSpendableValue(
         address = address,

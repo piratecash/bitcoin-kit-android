@@ -7,6 +7,7 @@ import io.horizontalsystems.bitcoincore.BitcoinCore.SyncMode
 import io.horizontalsystems.bitcoincore.managers.ConnectionManager
 import io.horizontalsystems.bitcoincore.blocks.BlockDownload
 import io.horizontalsystems.bitcoincore.blocks.InitialBlockDownload
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
 import io.horizontalsystems.hdwalletkit.HDWallet.Purpose
 import io.horizontalsystems.litecoinkit.mweb.CoroutineMwebDispatcherProvider
@@ -16,6 +17,7 @@ import io.horizontalsystems.litecoinkit.mweb.address.MwebAddressCodec
 import io.horizontalsystems.litecoinkit.mweb.daemon.MissingMwebDaemonClientFactory
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -97,7 +99,7 @@ class LitecoinKitMwebApiTest {
                 address = mwebAddress(),
                 memo = null,
                 source = LitecoinSendSource.Public,
-                feeRate = 1,
+                feeRate = FeeRate.perVByte(1),
                 unspentOutputs = null,
                 changeToFirstInput = false,
                 filters = UtxoFilters(),
@@ -115,12 +117,28 @@ class LitecoinKitMwebApiTest {
                 address = "ltc1q9z5mzd0k72k8f8g9cny70a4rvv7ne48x336jw5",
                 memo = null,
                 source = LitecoinSendSource.Mweb,
-                feeRate = 1,
+                feeRate = FeeRate.perVByte(1),
                 unspentOutputs = null,
                 changeToFirstInput = false,
                 filters = UtxoFilters(),
             )
         }
+    }
+
+    @Test
+    fun mwebRequest_fractionalRate_isRoundedUpForEveryRoute() {
+        val kit = litecoinKit()
+        val publicAddress = "ltc1q9z5mzd0k72k8f8g9cny70a4rvv7ne48x336jw5"
+        val routes = listOf(
+            LitecoinSendSource.Auto to mwebAddress(),
+            LitecoinSendSource.Public to mwebAddress(),
+            LitecoinSendSource.Mweb to mwebAddress(),
+            LitecoinSendSource.Mweb to publicAddress,
+        )
+
+        val feeRates = routes.map { (source, address) -> kit.mwebRequest(source, address, 1_000, FeeRate(1250))?.feeRate }
+
+        assertEquals(List(routes.size) { 2 }, feeRates)
     }
 
     @Test

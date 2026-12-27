@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.managers
 
 import io.horizontalsystems.bitcoincore.DustCalculator
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
 import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
@@ -21,7 +22,7 @@ class UnspentOutputSelector(
     override fun select(
         value: Long,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         outputScriptType: ScriptType,
         changeType: ScriptType,
         senderPay: Boolean,
@@ -41,7 +42,7 @@ class UnspentOutputSelector(
             value = value,
             senderPay = senderPay,
             memo = memo,
-            fee = feeRate,
+            feeRate = feeRate,
             outputsLimit = outputsLimit,
             outputScriptType = outputScriptType,
             changeType = changeType,

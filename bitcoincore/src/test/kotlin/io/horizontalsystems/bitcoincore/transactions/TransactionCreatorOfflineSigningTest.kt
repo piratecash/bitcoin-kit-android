@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore.transactions
 
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -174,7 +175,7 @@ class TransactionCreatorOfflineSigningTest {
         const val TO_ADDRESS = "bc1qofflineaddress"
         const val MEMO = "offline memo"
         const val VALUE = 100_000L
-        const val FEE_RATE = 5
+        val FEE_RATE = FeeRate.perVByte(5)
         const val SENDER_PAY = true
         const val RBF_ENABLED = true
         const val CHANGE_TO_FIRST_INPUT = false

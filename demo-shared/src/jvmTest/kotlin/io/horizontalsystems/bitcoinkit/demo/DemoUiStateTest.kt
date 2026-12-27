@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoinkit.demo
 
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.storage.FullTransaction
 import io.horizontalsystems.hdwalletkit.HDWallet.Purpose
@@ -88,9 +89,9 @@ class DemoUiStateTest {
 
     @Test
     fun feeRate_everyPriority_matchesTheAdvertisedRate() {
-        assertEquals(5000, FeePriority.Low.feeRate)
-        assertEquals(7000, FeePriority.Medium.feeRate)
-        assertEquals(10000, FeePriority.High.feeRate)
+        assertEquals(FeeRate.perVByte(5000), FeePriority.Low.feeRate)
+        assertEquals(FeeRate.perVByte(7000), FeePriority.Medium.feeRate)
+        assertEquals(FeeRate.perVByte(10000), FeePriority.High.feeRate)
     }
 
     @Test

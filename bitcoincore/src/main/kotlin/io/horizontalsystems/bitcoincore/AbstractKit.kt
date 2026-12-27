@@ -4,6 +4,7 @@ import io.horizontalsystems.bitcoincore.core.IPluginData
 import io.horizontalsystems.bitcoincore.messages.MessageSignatureFormat
 import io.horizontalsystems.bitcoincore.models.BitcoinPaymentData
 import io.horizontalsystems.bitcoincore.models.BitcoinSendInfo
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.PublicKey
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastResult
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
@@ -116,7 +117,7 @@ abstract class AbstractKit {
         address: String? = null,
         memo: String?,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         unspentOutputs: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData> = mapOf(),
         changeToFirstInput: Boolean,
@@ -140,7 +141,7 @@ abstract class AbstractKit {
         memo: String?,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>? = null,
         pluginData: Map<Byte, IPluginData> = mapOf(),
@@ -168,7 +169,7 @@ abstract class AbstractKit {
         memo: String?,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>? = null,
         pluginData: Map<Byte, IPluginData> = mapOf(),
@@ -196,7 +197,7 @@ abstract class AbstractKit {
         memo: String?,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         pluginData: Map<Byte, IPluginData> = mapOf(),
         rbfEnabled: Boolean,
@@ -224,7 +225,7 @@ abstract class AbstractKit {
         scriptType: ScriptType,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>? = null,
         rbfEnabled: Boolean,
@@ -252,7 +253,7 @@ abstract class AbstractKit {
         scriptType: ScriptType,
         value: Long,
         senderPay: Boolean = true,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         rbfEnabled: Boolean,
         changeToFirstInput: Boolean,
@@ -273,7 +274,7 @@ abstract class AbstractKit {
         )
     }
 
-    suspend fun redeem(unspentOutput: UnspentOutput, address: String, memo: String?, feeRate: Int, sortType: TransactionDataSortType, rbfEnabled: Boolean): FullTransaction {
+    suspend fun redeem(unspentOutput: UnspentOutput, address: String, memo: String?, feeRate: FeeRate, sortType: TransactionDataSortType, rbfEnabled: Boolean): FullTransaction {
         return bitcoinCore.redeem(unspentOutput, address, memo, feeRate, sortType, rbfEnabled)
     }
 
@@ -324,7 +325,7 @@ abstract class AbstractKit {
     fun maximumSpendableValue(
         address: String?,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         unspentOutputInfos: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData>,
         changeToFirstInput: Boolean,
@@ -367,12 +368,12 @@ abstract class AbstractKit {
 
     fun speedUpTransaction(
         transactionHash: String,
-        minFee: Long
+        feeRate: FeeRate,
+        reduceRecipient: Boolean
     ): ReplacementTransaction {
         return bitcoinCore.replacementTransaction(
             transactionHash,
-            minFee,
-            ReplacementType.SpeedUp
+            ReplacementType.SpeedUp(feeRate, reduceRecipient)
         )
     }
 
@@ -384,8 +385,7 @@ abstract class AbstractKit {
         val address = bitcoinCore.address(publicKey)
         return bitcoinCore.replacementTransaction(
             transactionHash,
-            minFee,
-            ReplacementType.Cancel(address, publicKey)
+            ReplacementType.Cancel(address, publicKey, minFee)
         )
     }
 
@@ -393,18 +393,14 @@ abstract class AbstractKit {
         return bitcoinCore.send(replacementTransaction)
     }
 
-    fun speedUpTransactionInfo(transactionHash: String): ReplacementTransactionInfo? {
-        return bitcoinCore.replacementTransactionInfo(
-            transactionHash,
-            ReplacementType.SpeedUp
-        )
+    fun minSpeedUpFeeRate(transactionHash: String): FeeRate {
+        return bitcoinCore.minSpeedUpFeeRate(transactionHash)
     }
 
     fun cancelTransactionInfo(transactionHash: String): ReplacementTransactionInfo? {
         val receivePublicKey = bitcoinCore.receivePublicKey()
         val address = bitcoinCore.address(receivePublicKey)
-        val type = ReplacementType.Cancel(address, receivePublicKey)
-        return bitcoinCore.replacementTransactionInfo(transactionHash, type)
+        return bitcoinCore.cancelTransactionInfo(transactionHash, address)
     }
 
     fun getTransactionsInSendQueue(): List<ByteArray> {

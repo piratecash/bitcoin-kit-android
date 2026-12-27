@@ -95,6 +95,17 @@ class TransactionConflictsResolverStorageTest {
     }
 
     @Test
+    fun getTransactionsConflictingWithPendingTransaction_replacementsWithoutRelativeLock_keepOrder() {
+        insert(a, sequence = 0)
+        insert(b, sequence = 0x80000001)
+
+        val conflicting = resolver.getTransactionsConflictingWithPendingTransaction(incoming(c, sequence = 0x80000002))
+
+        assertEquals(setOf(a, b).hexes(), conflicting.map { it.hash }.hexes())
+        assertTrue(resolver.getTransactionsConflictingWithPendingTransaction(incoming(a, sequence = 0)).isEmpty())
+    }
+
+    @Test
     fun isSpentByMinedTransaction_minedSpender_true() {
         insert(a, sequence = 0, blockHash = MINED_BLOCK)
 

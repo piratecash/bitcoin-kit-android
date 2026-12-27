@@ -6,6 +6,7 @@ import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
 import io.horizontalsystems.bitcoincore.extensions.toReversedHex
 import io.horizontalsystems.bitcoincore.io.BitcoinInputMarkable
 import io.horizontalsystems.bitcoincore.managers.BloomFilterManager
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastResult
 import io.horizontalsystems.bitcoincore.models.RawTransactionBroadcastStatus
 import io.horizontalsystems.bitcoincore.models.Transaction
@@ -45,7 +46,7 @@ class TransactionCreator(
         toAddress: String,
         memo: String?,
         value: Long,
-        feeRate: Int,
+        feeRate: FeeRate,
         senderPay: Boolean,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutput>?,
@@ -76,7 +77,7 @@ class TransactionCreator(
         unspentOutput: UnspentOutput,
         toAddress: String,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         rbfEnabled: Boolean
     ): FullTransaction {
@@ -96,7 +97,7 @@ class TransactionCreator(
         toAddress: String,
         memo: String?,
         value: Long,
-        feeRate: Int,
+        feeRate: FeeRate,
         senderPay: Boolean,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutput>?,

@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.core
 
 import io.horizontalsystems.bitcoincore.extensions.hexToByteArray
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionInput
 import io.horizontalsystems.bitcoincore.models.TransactionMetadata
@@ -9,6 +10,7 @@ import io.horizontalsystems.bitcoincore.models.TransactionType
 import io.horizontalsystems.bitcoincore.serializers.BaseTransactionSerializer
 import io.horizontalsystems.bitcoincore.storage.FullTransactionInfo
 import io.horizontalsystems.bitcoincore.storage.InputWithPreviousOutput
+import io.horizontalsystems.bitcoincore.transactions.TransactionSizeCalculator
 import io.horizontalsystems.bitcoincore.transactions.scripts.OpCodes
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
 import org.junit.Assert.assertEquals
@@ -16,7 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BaseTransactionInfoConverterTest {
-    private val converter = BaseTransactionInfoConverter(PluginManager())
+    private val converter = BaseTransactionInfoConverter(PluginManager(), TransactionSizeCalculator())
 
     @Test
     fun transactionInfo_unknownPreviousOutput_hidesInputAddress() {
@@ -144,6 +146,22 @@ class BaseTransactionInfoConverterTest {
         assertNull(memoOf(script))
     }
 
+    @Test
+    fun transactionInfo_feeAndInputsKnown_returnsPaidRate() {
+        val output = TransactionOutput(value = 100, index = 0, script = ByteArray(22), type = ScriptType.P2WPKH)
+
+        val info = converter.transactionInfo(fullTransactionInfo(ScriptType.P2WPKH, outputs = listOf(output), fee = 92))
+
+        // 92 sat for 110 vB.
+        assertEquals(FeeRate(837), info.feeRate)
+    }
+
+    @Test
+    fun transactionInfo_feeOrInputUnknown_returnsNoRate() {
+        assertNull(converter.transactionInfo(fullTransactionInfo(ScriptType.P2WPKH)).feeRate)
+        assertNull(converter.transactionInfo(fullTransactionInfo(null, fee = 92)).feeRate)
+    }
+
     private fun memoOf(script: ByteArray): String? {
         val output = TransactionOutput(
             value = 0,
@@ -161,7 +179,8 @@ class BaseTransactionInfoConverterTest {
         inputAddress: String = SENDER_ADDRESS,
         outputs: List<TransactionOutput> = emptyList(),
         previousOutputTxHash: ByteArray = PREVIOUS_TRANSACTION_HASH,
-        previousOutputIndex: Long = 0
+        previousOutputIndex: Long = 0,
+        fee: Long? = null
     ): FullTransactionInfo {
         val header = Transaction().apply {
             hash = TRANSACTION_HASH
@@ -188,6 +207,7 @@ class BaseTransactionInfoConverterTest {
         val metadata = TransactionMetadata(TRANSACTION_HASH).apply {
             amount = 100
             type = TransactionType.Incoming
+            this.fee = fee
         }
 
         return FullTransactionInfo(

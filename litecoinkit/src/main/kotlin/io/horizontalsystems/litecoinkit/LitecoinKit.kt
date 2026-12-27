@@ -30,6 +30,7 @@ import io.horizontalsystems.bitcoincore.models.Address
 import io.horizontalsystems.bitcoincore.models.BalanceInfo
 import io.horizontalsystems.bitcoincore.models.BlockInfo
 import io.horizontalsystems.bitcoincore.models.Checkpoint
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.models.Transaction
 import io.horizontalsystems.bitcoincore.models.TransactionDataSortType
 import io.horizontalsystems.bitcoincore.models.TransactionInfo
@@ -572,7 +573,7 @@ class LitecoinKit : AbstractKit {
         address: String,
         memo: String?,
         source: LitecoinSendSource,
-        feeRate: Int,
+        feeRate: FeeRate,
         unspentOutputs: List<UnspentOutputInfo>?,
         pluginData: Map<Byte, IPluginData> = mapOf(),
         changeToFirstInput: Boolean,
@@ -611,7 +612,7 @@ class LitecoinKit : AbstractKit {
         memo: String?,
         value: Long,
         source: LitecoinSendSource,
-        feeRate: Int,
+        feeRate: FeeRate,
         sortType: TransactionDataSortType,
         unspentOutputs: List<UnspentOutputInfo>? = null,
         pluginData: Map<Byte, IPluginData> = mapOf(),
@@ -653,7 +654,7 @@ class LitecoinKit : AbstractKit {
         address: String,
         value: Long,
         source: LitecoinSendSource,
-        feeRate: Int,
+        feeRate: FeeRate,
         rbfEnabled: Boolean,
         changeToFirstInput: Boolean,
         filters: UtxoFilters,
@@ -747,25 +748,27 @@ class LitecoinKit : AbstractKit {
         }
     }
 
-    private fun mwebRequest(
+    internal fun mwebRequest(
         source: LitecoinSendSource,
         address: String,
         value: Long,
-        feeRate: Int,
+        feeRate: FeeRate,
     ): MwebSendRequest? {
+        // The MWEB daemon takes whole sat/vB; one conversion keeps the quote and the signed transaction equal.
+        val mwebFeeRate = feeRate.ceilSatPerVByte
         val mwebDestination = isMwebAddress(address)
         return when (source) {
             LitecoinSendSource.Auto -> {
-                if (mwebDestination) MwebSendRequest.PublicToMweb(address, value, feeRate) else null
+                if (mwebDestination) MwebSendRequest.PublicToMweb(address, value, mwebFeeRate) else null
             }
             LitecoinSendSource.Public -> {
-                if (mwebDestination) MwebSendRequest.PublicToMweb(address, value, feeRate) else null
+                if (mwebDestination) MwebSendRequest.PublicToMweb(address, value, mwebFeeRate) else null
             }
             LitecoinSendSource.Mweb -> {
                 if (mwebDestination) {
-                    MwebSendRequest.MwebToMweb(address, value, feeRate)
+                    MwebSendRequest.MwebToMweb(address, value, mwebFeeRate)
                 } else {
-                    MwebSendRequest.MwebToPublic(address, value, feeRate)
+                    MwebSendRequest.MwebToPublic(address, value, mwebFeeRate)
                 }
             }
         }

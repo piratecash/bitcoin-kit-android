@@ -1,5 +1,6 @@
 package io.horizontalsystems.bitcoincore.managers
 
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.storage.UnspentOutput
 import io.horizontalsystems.bitcoincore.storage.UtxoFilters
 import io.horizontalsystems.bitcoincore.transactions.scripts.ScriptType
@@ -8,7 +9,7 @@ interface IUnspentOutputSelector {
     fun select(
         value: Long,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         outputScriptType: ScriptType = ScriptType.P2PKH,
         changeType: ScriptType = ScriptType.P2PKH,
         senderPay: Boolean,
@@ -41,7 +42,7 @@ class UnspentOutputSelectorChain(private val unspentOutputProvider: IUnspentOutp
     override fun select(
         value: Long,
         memo: String?,
-        feeRate: Int,
+        feeRate: FeeRate,
         outputScriptType: ScriptType,
         changeType: ScriptType,
         senderPay: Boolean,

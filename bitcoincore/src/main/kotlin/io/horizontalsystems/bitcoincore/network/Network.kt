@@ -1,6 +1,7 @@
 package io.horizontalsystems.bitcoincore.network
 
 import io.horizontalsystems.bitcoincore.models.Checkpoint
+import io.horizontalsystems.bitcoincore.models.FeeRate
 import io.horizontalsystems.bitcoincore.transactions.scripts.Sighash
 import io.horizontalsystems.bitcoincore.utils.HashUtils
 
@@ -21,6 +22,9 @@ abstract class Network {
     open val usesLastBlockHeightAsLockTime = true
     abstract val maxBlockSize: Int
     abstract val dustRelayTxFee: Int
+
+    /** What a replacement must add on top of the replaced fee, per its own size (BIP125 rule 4). */
+    open val incrementalRelayFeeRate = FeeRate.perVByte(1)
 
     abstract var port: Int
     abstract var magic: Long

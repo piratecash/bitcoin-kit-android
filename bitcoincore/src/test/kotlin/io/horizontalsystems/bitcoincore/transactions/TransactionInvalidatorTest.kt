@@ -24,7 +24,7 @@ class TransactionInvalidatorTest {
     private val storage = mock<IStorage>()
     private val invalidator = TransactionInvalidator(
         storage,
-        TransactionInfoConverter().apply { baseConverter = BaseTransactionInfoConverter(PluginManager()) },
+        TransactionInfoConverter().apply { baseConverter = BaseTransactionInfoConverter(PluginManager(), TransactionSizeCalculator()) },
         mock<IBlockchainDataListener>()
     )
 

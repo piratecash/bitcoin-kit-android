@@ -25,7 +25,7 @@ class MainNetCosanta : Network() {
     override val blockchairChainId: String = "cosanta"
 
     override val maxBlockSize = 1_000_000
-    override val dustRelayTxFee = 1000 // https://github.com/dashpay/dash/blob/master/src/policy/policy.h#L36
+    override val dustRelayTxFee = 3000 // https://github.com/dashpay/dash/blob/master/src/policy/policy.h#L36
 
     override var dnsSeeds = listOf(
         "m1.cosanta.net",

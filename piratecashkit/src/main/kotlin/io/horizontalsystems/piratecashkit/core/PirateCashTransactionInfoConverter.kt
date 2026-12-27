@@ -39,7 +39,7 @@ class PirateCashTransactionInfoConverter(private val instantTransactionManager: 
                 txInfo.status,
                 txInfo.conflictingTxHash,
                 instantTransactionManager.isTransactionInstant(fullTransactionInfo.header.hash)
-        )
+        ).apply { feeRate = txInfo.feeRate }
     }
 
     private fun getInvalidTransactionInfo(
