@@ -11,21 +11,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  dashjbls:
-    uses: ./.github/workflows/build-natives.yml
-
-  sqlcipher:
-    uses: ./.github/workflows/sqlcipher-natives.yml
-
-  publish:
-    needs: [dashjbls, sqlcipher]
+  # A macOS runner can take hours to get, so natives whose sources did not change are not built
+  # again: the release takes them from an earlier one.
+  source:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      reuse: ${{ steps.find.outputs.reuse }}
     env:
-      # permissions alone does not hand gh a session; it reads GH_TOKEN.
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ github.ref_name }}
     steps:
       # Full history and submodules: the source attestation reads the git index.
       - uses: actions/checkout@v4
@@ -33,12 +26,90 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Create local.properties
+        run: echo 'words=""' > local.properties
+
+      - name: Write the source attestation
+        run: |
+          set -euo pipefail
+          ./gradlew :dashlib-native:writeSourceHash :sqlcipher-driver:writeSourceHash
+          cat dashlib-native/build/natives/source-hash.txt \
+              sqlcipher-driver/build/natives/source-hash.txt > SOURCE.sha256
+          cat SOURCE.sha256
+
+      - name: Find a release with the same sources
+        id: find
+        run: |
+          set -euo pipefail
+          for tag in $(gh release list --exclude-drafts --limit 20 --json tagName --jq '.[].tagName'); do
+            previous="$RUNNER_TEMP/previous/$tag"
+            gh release download "$tag" --pattern SOURCE.sha256 --dir "$previous" || continue
+            cmp -s SOURCE.sha256 "$previous/SOURCE.sha256" || continue
+            # The attestation covers sqlcipher-natives.yml, but not the build of dashjbls.
+            git diff --quiet "$tag" HEAD -- .github/workflows/build-natives.yml || continue
+            echo "the natives of $tag are built from the same sources"
+            echo "reuse=$tag" >> "$GITHUB_OUTPUT"
+            break
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-attestation
+          path: SOURCE.sha256
+
+  dashjbls:
+    needs: source
+    if: needs.source.outputs.reuse == ''
+    uses: ./.github/workflows/build-natives.yml
+
+  sqlcipher:
+    needs: source
+    if: needs.source.outputs.reuse == ''
+    uses: ./.github/workflows/sqlcipher-natives.yml
+
+  publish:
+    needs: [source, dashjbls, sqlcipher]
+    # Without a status function the skipped builds would skip this job too.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # permissions alone does not hand gh a session; it reads GH_TOKEN.
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      REUSE: ${{ needs.source.outputs.reuse }}
+    steps:
       - uses: actions/download-artifact@v4
+        with:
+          name: source-attestation
+          path: attestation
+
+      - name: Take the archives of the release with the same sources
+        if: env.REUSE != ''
+        run: |
+          set -euo pipefail
+          gh release download "$REUSE" --dir release
+          cmp attestation/SOURCE.sha256 release/SOURCE.sha256
+          cd release
+          sha256sum --strict -c natives.sha256
+
+      - uses: actions/download-artifact@v4
+        if: env.REUSE == ''
         with:
           pattern: '*-native-*'
           path: artifacts
 
       - name: Pack one archive per target
+        if: env.REUSE == ''
         run: |
           set -euo pipefail
           mkdir -p release
@@ -109,29 +180,12 @@ jobs:
           check sqlcipher-linux-x64.tar.gz:natives/linux-x64/libsqlcipher_jni.so elf 'X86-64'
           check sqlcipher-windows-x64.tar.gz:natives/windows-x64/sqlcipher_jni.dll 'PE32+' 'x86-64'
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: gradle
-
-      - name: Create local.properties
-        run: echo 'words=""' > local.properties
-
-      - name: Write the source attestation
-        run: |
-          set -euo pipefail
-          ./gradlew :dashlib-native:writeSourceHash :sqlcipher-driver:writeSourceHash
-          cat dashlib-native/build/natives/source-hash.txt \
-              sqlcipher-driver/build/natives/source-hash.txt > release/SOURCE.sha256
-          cat release/SOURCE.sha256
-
       # After SOURCE.sha256 exists: the manifest covers it too, and nothing else covers it.
       - name: Write the release manifest
         working-directory: release
         run: |
           set -euo pipefail
+          cp ../attestation/SOURCE.sha256 .
           sha256sum dashjbls-*.tar.gz sqlcipher-*.tar.gz SOURCE.sha256 > natives.sha256
           cat natives.sha256
 
