@@ -1,9 +1,10 @@
 package io.horizontalsystems.bitcoincore.network.peer
 
 import io.horizontalsystems.bitcoincore.io.BitcoinInput
+import io.horizontalsystems.bitcoincore.models.InventoryItem
 import io.horizontalsystems.bitcoincore.network.Network
+import io.horizontalsystems.bitcoincore.network.messages.GetDataMessage
 import io.horizontalsystems.bitcoincore.network.messages.IMessage
-import io.horizontalsystems.bitcoincore.network.messages.PingMessage
 import io.horizontalsystems.bitcoincore.network.transport.IDeadlineReader
 import io.horizontalsystems.bitcoincore.network.transport.IPeerTransport
 import io.horizontalsystems.bitcoincore.network.transport.ITransportFactory
@@ -30,7 +31,7 @@ class PeerConnectionReadPaceTest {
     private lateinit var connection: PeerConnection
 
     private val listener = object : PeerConnection.Listener {
-        override fun socketConnected(address: InetAddress) = connection.sendMessage(PingMessage(1))
+        override fun socketConnected(address: InetAddress) = connection.sendMessage(blockRequest(1))
         override fun disconnected(e: Exception?) = Unit
         override fun onTimePeriodPassed() {
             ticks.incrementAndGet()
@@ -38,7 +39,7 @@ class PeerConnectionReadPaceTest {
 
         override fun onMessage(message: IMessage) {
             answers.countDown()
-            connection.sendMessage(PingMessage((message as PingMessage).nonce + 1))
+            connection.sendMessage(blockRequest(message.blockId() + 1))
         }
     }
 
@@ -80,13 +81,18 @@ class PeerConnectionReadPaceTest {
     private class OneByteTransport : IPeerTransport {
         override val isEncrypted = false
         override fun connect(deadlineReader: IDeadlineReader, output: OutputStream) = Unit
-        override fun readMessage(input: BitcoinInput): IMessage = PingMessage(input.readByte().toLong())
+        override fun readMessage(input: BitcoinInput): IMessage = blockRequest(input.readByte().toInt())
         override fun writeMessage(message: IMessage, output: OutputStream) =
-            output.write((message as PingMessage).nonce.toInt())
+            output.write(message.blockId())
         override fun close() = Unit
     }
 
     private companion object {
         const val EXCHANGES = 10
+
+        fun blockRequest(id: Int) =
+            GetDataMessage(listOf(InventoryItem(InventoryItem.MSG_FILTERED_BLOCK, byteArrayOf(id.toByte()))))
+
+        fun IMessage.blockId() = (this as GetDataMessage).inventory.first().hash.first().toInt()
     }
 }
